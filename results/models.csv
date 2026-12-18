@@ -1,0 +1,4 @@
+method,model,store,size,overlap,chunks,truncated,hit1,hit3,exception_pct,mrr,build_s,mean_ms,p95_ms,disk_bytes,process_MB,run
+Structure,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,90,0,100,100,100,1.0,2.03,16.08,19.01,811172,635,de398ea8836a4f0ea84d9e985739016a
+Structure,sentence-transformers/all-mpnet-base-v2,Chroma,128,16,90,0,100,100,100,1.0,12.66,67.6,116.13,1104036,1000,e808ae396c5044c98fa70e6228720d79
+Structure,BAAI/bge-small-en-v1.5,Chroma,128,16,90,0,100,100,100,1.0,3.24,24.56,29.52,811172,578,7e1c87a88d4a4d5c91804bd0bdcb4cd7

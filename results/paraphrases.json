@@ -1,0 +1,302 @@
+[
+  {
+    "method": "Whole",
+    "question": "I was in hospital and couldn't sit my paper. When must I notify the college?",
+    "title": "report a missed exam",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request extra time\nStudents must request extra time within 8 days of notification.\n\nExceptions:\nHospitalized students have 12 days instead.",
+      "confirm degree details\nStudents must confirm degree details within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead."
+    ]
+  },
+  {
+    "method": "Whole",
+    "question": "After a hospital stay, what's my deadline to drop a class?",
+    "title": "withdraw from a course",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request prerequisite exemption\nStudents must request prerequisite exemption within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "defer enrollment\nStudents must defer enrollment within 11 days of notification.\n\nExceptions:\nHospitalized students have 15 days instead."
+    ]
+  },
+  {
+    "method": "Whole",
+    "question": "How much time after hospital admission do I get to pay my university bill?",
+    "title": "pay tuition",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "pay residence fees\nStudents must pay residence fees within 10 days of notification.\n\nExceptions:\nHospitalized students have 14 days instead.",
+      "apply for installments\nStudents must apply for installments within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "transfer credits\nStudents must transfer credits within 8 days of notification.\n\nExceptions:\nHospitalized students have 12 days instead."
+    ]
+  },
+  {
+    "method": "Whole",
+    "question": "I was in the hospital. Can I still ask for my marks to be checked?",
+    "title": "request a grade review",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "report a missed exam\nThe faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must report a missed exam within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "report an exam clash\nStudents must report an exam clash within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "request a grade review\nStudents must request a grade review within 4 days of notification.\n\nExceptions:\nHospitalized students have 8 days instead."
+    ]
+  },
+  {
+    "method": "Whole",
+    "question": "I was admitted to hospital. How late can I hand in my dissertation?",
+    "title": "submit a thesis",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "submit a thesis\nStudents must submit a thesis within 4 days of notification.\n\nExceptions:\nHospitalized students have 8 days instead.",
+      "confirm degree details\nStudents must confirm degree details within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "order a diploma\nStudents must order a diploma within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead."
+    ]
+  },
+  {
+    "method": "Fixed",
+    "question": "I was in hospital and couldn't sit my paper. When must I notify the college?",
+    "title": "report a missed exam",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "collect a marked paper\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must collect a marked paper within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead.",
+      "appeal a mark\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must appeal a mark within 6 days of notification.\n\nExceptions:\nHospitalized students have 10 days instead.",
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead."
+    ]
+  },
+  {
+    "method": "Fixed",
+    "question": "After a hospital stay, what's my deadline to drop a class?",
+    "title": "withdraw from a course",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request prerequisite exemption\nStudents must request prerequisite exemption within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "defer enrollment\nStudents must defer enrollment within 11 days of notification.\n\nExceptions:\nHospitalized students have 15 days instead."
+    ]
+  },
+  {
+    "method": "Fixed",
+    "question": "How much time after hospital admission do I get to pay my university bill?",
+    "title": "pay tuition",
+    "expected": "have 7 days",
+    "found": true,
+    "passages": [
+      "pay tuition\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must pay tuition within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "pay residence fees\nStudents must pay residence fees within 10 days of notification.\n\nExceptions:\nHospitalized students have 14 days instead.",
+      "pay for a transcript\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must pay for a transcript within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead."
+    ]
+  },
+  {
+    "method": "Fixed",
+    "question": "I was in the hospital. Can I still ask for my marks to be checked?",
+    "title": "request a grade review",
+    "expected": "have 8 days",
+    "found": false,
+    "passages": [
+      "report a missed exam\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must report a missed exam within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "appeal a mark\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must appeal a mark within 6 days of notification.\n\nExceptions:\nHospitalized students have 10 days instead.",
+      "collect a marked paper\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must collect a marked paper within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead."
+    ]
+  },
+  {
+    "method": "Fixed",
+    "question": "I was admitted to hospital. How late can I hand in my dissertation?",
+    "title": "submit a thesis",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "submit a thesis\nStudents must submit a thesis within 4 days of notification.\n\nExceptions:\nHospitalized students have 8 days instead.",
+      "confirm degree details\nStudents must confirm degree details within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "apply for graduation\nfile to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must apply for graduation within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead."
+    ]
+  },
+  {
+    "method": "Overlap",
+    "question": "I was in hospital and couldn't sit my paper. When must I notify the college?",
+    "title": "report a missed exam",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "collect a marked paper\nfaculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must collect a marked paper within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead.",
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request extra time\nStudents must request extra time within 8 days of notification.\n\nExceptions:\nHospitalized students have 12 days instead."
+    ]
+  },
+  {
+    "method": "Overlap",
+    "question": "After a hospital stay, what's my deadline to drop a class?",
+    "title": "withdraw from a course",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request prerequisite exemption\nStudents must request prerequisite exemption within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "defer enrollment\nStudents must defer enrollment within 11 days of notification.\n\nExceptions:\nHospitalized students have 15 days instead."
+    ]
+  },
+  {
+    "method": "Overlap",
+    "question": "How much time after hospital admission do I get to pay my university bill?",
+    "title": "pay tuition",
+    "expected": "have 7 days",
+    "found": true,
+    "passages": [
+      "pay residence fees\nStudents must pay residence fees within 10 days of notification.\n\nExceptions:\nHospitalized students have 14 days instead.",
+      "pay tuition\nfaculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must pay tuition within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "apply for installments\nStudents must apply for installments within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead."
+    ]
+  },
+  {
+    "method": "Overlap",
+    "question": "I was in the hospital. Can I still ask for my marks to be checked?",
+    "title": "request a grade review",
+    "expected": "have 8 days",
+    "found": false,
+    "passages": [
+      "report a missed exam\nfaculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must report a missed exam within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "appeal a mark\nfaculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. \n\nStudents must appeal a mark within 6 days of notification.\n\nExceptions:\nHospitalized students have 10 days instead.",
+      "report a missed exam\nThe faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the file to the department. Keep a signed copy for your records and check the university portal for updates. The faculty office checks the student number, application date and supporting documents before forwarding the"
+    ]
+  },
+  {
+    "method": "Overlap",
+    "question": "I was admitted to hospital. How late can I hand in my dissertation?",
+    "title": "submit a thesis",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "submit a thesis\nStudents must submit a thesis within 4 days of notification.\n\nExceptions:\nHospitalized students have 8 days instead.",
+      "confirm degree details\nStudents must confirm degree details within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "order a diploma\nStudents must order a diploma within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead."
+    ]
+  },
+  {
+    "method": "Structure",
+    "question": "I was in hospital and couldn't sit my paper. When must I notify the college?",
+    "title": "report a missed exam",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "collect a marked paper\nStudents must collect a marked paper within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead.",
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request extra time\nStudents must request extra time within 8 days of notification.\n\nExceptions:\nHospitalized students have 12 days instead."
+    ]
+  },
+  {
+    "method": "Structure",
+    "question": "After a hospital stay, what's my deadline to drop a class?",
+    "title": "withdraw from a course",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "add a course\nStudents must add a course within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead.",
+      "request prerequisite exemption\nStudents must request prerequisite exemption within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "defer enrollment\nStudents must defer enrollment within 11 days of notification.\n\nExceptions:\nHospitalized students have 15 days instead."
+    ]
+  },
+  {
+    "method": "Structure",
+    "question": "How much time after hospital admission do I get to pay my university bill?",
+    "title": "pay tuition",
+    "expected": "have 7 days",
+    "found": true,
+    "passages": [
+      "pay tuition\nStudents must pay tuition within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "pay for a transcript\nStudents must pay for a transcript within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead.",
+      "pay residence fees\nStudents must pay residence fees within 10 days of notification.\n\nExceptions:\nHospitalized students have 14 days instead."
+    ]
+  },
+  {
+    "method": "Structure",
+    "question": "I was in the hospital. Can I still ask for my marks to be checked?",
+    "title": "request a grade review",
+    "expected": "have 8 days",
+    "found": false,
+    "passages": [
+      "appeal a mark\nStudents must appeal a mark within 6 days of notification.\n\nExceptions:\nHospitalized students have 10 days instead.",
+      "report a missed exam\nStudents must report a missed exam within 3 days of notification.\n\nExceptions:\nHospitalized students have 7 days instead.",
+      "collect a marked paper\nStudents must collect a marked paper within 12 days of notification.\n\nExceptions:\nHospitalized students have 16 days instead."
+    ]
+  },
+  {
+    "method": "Structure",
+    "question": "I was admitted to hospital. How late can I hand in my dissertation?",
+    "title": "submit a thesis",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "submit a thesis\nStudents must submit a thesis within 4 days of notification.\n\nExceptions:\nHospitalized students have 8 days instead.",
+      "confirm degree details\nStudents must confirm degree details within 7 days of notification.\n\nExceptions:\nHospitalized students have 11 days instead.",
+      "order a diploma\nStudents must order a diploma within 5 days of notification.\n\nExceptions:\nHospitalized students have 9 days instead."
+    ]
+  },
+  {
+    "method": "Semantic",
+    "question": "I was in hospital and couldn't sit my paper. When must I notify the college?",
+    "title": "report a missed exam",
+    "expected": "have 7 days",
+    "found": false,
+    "passages": [
+      "collect a marked paper\nExceptions:\nHospitalized students have 16 days instead.",
+      "add a course\nStudents must add a course within 5 days of notification. Exceptions:\nHospitalized students have 9 days instead.",
+      "request extra time\nStudents must request extra time within 8 days of notification. Exceptions:\nHospitalized students have 12 days instead."
+    ]
+  },
+  {
+    "method": "Semantic",
+    "question": "After a hospital stay, what's my deadline to drop a class?",
+    "title": "withdraw from a course",
+    "expected": "have 7 days",
+    "found": true,
+    "passages": [
+      "withdraw from a course\nExceptions:\nHospitalized students have 7 days instead.",
+      "request a grade review\nExceptions:\nHospitalized students have 8 days instead.",
+      "add a course\nStudents must add a course within 5 days of notification. Exceptions:\nHospitalized students have 9 days instead."
+    ]
+  },
+  {
+    "method": "Semantic",
+    "question": "How much time after hospital admission do I get to pay my university bill?",
+    "title": "pay tuition",
+    "expected": "have 7 days",
+    "found": true,
+    "passages": [
+      "pay tuition\nStudents must pay tuition within 3 days of notification. Exceptions:\nHospitalized students have 7 days instead.",
+      "pay residence fees\nExceptions:\nHospitalized students have 14 days instead.",
+      "pay for a transcript\nExceptions:\nHospitalized students have 16 days instead."
+    ]
+  },
+  {
+    "method": "Semantic",
+    "question": "I was in the hospital. Can I still ask for my marks to be checked?",
+    "title": "request a grade review",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "appeal a mark\nExceptions:\nHospitalized students have 10 days instead.",
+      "report a missed exam\nExceptions:\nHospitalized students have 7 days instead.",
+      "request a grade review\nExceptions:\nHospitalized students have 8 days instead."
+    ]
+  },
+  {
+    "method": "Semantic",
+    "question": "I was admitted to hospital. How late can I hand in my dissertation?",
+    "title": "submit a thesis",
+    "expected": "have 8 days",
+    "found": true,
+    "passages": [
+      "submit a thesis\nExceptions:\nHospitalized students have 8 days instead.",
+      "order a diploma\nExceptions:\nHospitalized students have 9 days instead.",
+      "apply for graduation\nExceptions:\nHospitalized students have 7 days instead."
+    ]
+  }
+]

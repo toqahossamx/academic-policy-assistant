@@ -1,0 +1,6 @@
+method,model,store,size,overlap,chunks,truncated,hit1,hit3,exception_pct,mrr,build_s,mean_ms,p95_ms,disk_bytes,process_MB,run
+Whole,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,50,0,81,89,80,0.847,2.0,15.22,18.52,798884,602,397e70e6ad914565951d116ecfbec9f7
+Fixed,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,70,0,98,100,100,0.99,1.85,15.64,21.27,848036,576,ae5da02c10f34a0dac445ab2e1d90770
+Overlap,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,70,0,96,99,98,0.975,1.9,16.76,20.57,880804,643,f20ddf620734484d8a1aba4e6d24ddf9
+Structure,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,90,0,100,100,100,1.0,2.52,16.44,20.13,811172,615,e18e6beeefdc4f1bac9e9bad84046fc7
+Semantic,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,120,0,100,100,100,1.0,3.97,17.26,21.17,929956,576,8bd703b54c64465ca52ad0fbe00a9f0f

@@ -1,0 +1,3 @@
+method,model,store,size,overlap,chunks,truncated,hit1,hit3,exception_pct,mrr,build_s,mean_ms,p95_ms,disk_bytes,process_MB,run
+Structure,sentence-transformers/all-MiniLM-L6-v2,Chroma,128,16,90,0,100,100,100,1.0,2.01,16.85,22.96,811172,584,410ca9536e6445e6b89f2ed4272b41a5
+Structure,sentence-transformers/all-MiniLM-L6-v2,Qdrant,128,16,90,0,100,100,100,1.0,2.92,15.01,18.49,471634,629,aa8a1ae5ef2644f589a09847be100c29
