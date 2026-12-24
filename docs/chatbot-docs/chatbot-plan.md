@@ -258,6 +258,7 @@ python -m chatbot.evaluate --preset memory --repeats 3
 | Gemma judge bias/reliability | Hand-labeled subset validation, blind/randomize, report bias caveat, fallback to deterministic/team audit |
 | Evaluation set too small/slow | 30 questions + 8 conversations, staged matrix not full factorial; 3 runs averaged; Wilson intervals |
 | Live data clobbered by eval | Isolated temp fixture library; never touch `data/live` |
+| Cloud API free tiers (if optional provider added later) are low/unstable and send content to third parties | Keep local default; opt-in synthetic data only; keys in env/untracked config; document provider limits/privacy; small cloud subset; rate-limit/error handling |
 | Time overrun | P0/P1/P2 first; onboarding thresholds/wizard and evaluation/judge can be trimmed to required paths if needed |
 
 ---
@@ -270,3 +271,21 @@ python -m chatbot.evaluate --preset memory --repeats 3
 - [ ] Auth roles and staff callback protections verified.
 - [ ] Evaluation fixtures/scripts/results committed under `experiments/chatbot/` and `results/chatbot/`; no secrets/live data/model caches committed.
 - [ ] README/setup/demo/limitations complete; handbook Member 3 submission evidence ready.
+
+---
+
+## 7. Optional Cloud Provider Extension (Deferred — after local core works)
+
+**Decision (2026-12-24):** Local Ollama stays the default, offline fallback and primary benchmark. Free/cloud frontier API providers are an **optional opt-in provider mode**, added only after the local core works, so teammates on weak/no-GPU laptops can bring their own key instead of downloading big models.
+
+### Planned scope (later phase, not Phase 0)
+
+- **Providers:** Initially Gemini and/or Groq (OpenAI-compatible HTTP); possibly OpenRouter `:free` models. Use standard-library HTTP; no new required dependency for core.
+- **Config:** Add a `providers` map to `chatbot/config.example.json` with `type`, `base_url`, `model` and `api_key_env` — **never store actual API keys in Git**. Keys come from env vars (e.g. `GEMINI_API_KEY`, `GROQ_API_KEY`, `OPENROUTER_API_KEY`) or untracked `chatbot/config.json`; mask in UI/logs.
+- **Onboarding/System Check:** Wizard/System Check can show an optional "Cloud API key" provider only when a key is supplied/present. Display an explicit privacy notice: free tiers may log/train on content; use fictional/synthetic data only, not real student/confidential policies.
+- **Provider abstraction:** Normalize generation input/output across Ollama and cloud, mapping structured JSON schema, temperature/top_p/seed/max output tokens where supported, usage/timing metadata, and provider errors (`401/403`, `402` quota/billing, `429` rate limit, 5xx/timeout). Rate limits should surface a friendly retry message; do not silently retry a huge number of times.
+- **Chat behavior:** Same Python evidence gate, exact-quote validation, statuses, memory, citation rendering and read-only architecture. Model dropdown groups **Local** and **Cloud** entries; cloud use requires explicit selection/config.
+- **Evaluation:** Do not change the local 3-model benchmark matrix. Add a small cloud comparison subset (e.g. 10–15 questions, 1 seed or 3 seeds only if quota allows) because free daily limits are low and volatile (as of Dec 2026: Gemini per-project daily caps on frontier models; Groq ~100 RPD per chat model; OpenRouter 50 RPD under $10 credits). Record provider, model version/date, limits, and never mix cloud/local latency or memory measurements.
+- **Free-tier checks (Dec 2026):** Google unpaid tier content is used to improve products and may be human-reviewed; Groq free tier temporarily retains up to 30 days for reliability/abuse unless ZDR settings; OpenRouter free models may route to training providers unless configured; Mistral free mode has no API access. Re-check terms/limits when implementing.
+- **Candidate files:** new `chatbot/providers.py` (or extend `chatbot/ollama.py` into a provider layer), `chatbot/config.example.json`, `chatbot/onboarding.py`, `chatbot/service.py`, tests for mocked provider errors/rate limits and secret redaction, README privacy/setup notes.
+- **Driver:** Implement only after Phase 2 local chat/wizard works; do not block Phase 0/1 local delivery on cloud keys or model pulls.
