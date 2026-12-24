@@ -1,0 +1,61 @@
+{
+  "auth": {
+    "student": {
+      "username": "student",
+      "password": "REPLACE_ME_STUDENT_PASSWORD"
+    },
+    "admin": {
+      "username": "admin",
+      "password": "REPLACE_ME_ADMIN_PASSWORD"
+    }
+  },
+  "models": [
+    {
+      "tag": "qwen3.5:9b-q4_K_M",
+      "label": "Qwen3.5 9B (Default)",
+      "size_gb": 6.6
+    },
+    {
+      "tag": "gemma4:12b-it-qat",
+      "label": "Gemma 4 12B QAT",
+      "size_gb": 7.2
+    },
+    {
+      "tag": "qwen3.5:4b",
+      "label": "Qwen3.5 4B",
+      "size_gb": 4.0
+    },
+    {
+      "tag": "qwen3.5:2b",
+      "label": "Qwen3.5 2B",
+      "size_gb": 3.1
+    }
+  ],
+  "default_model": "qwen3.5:9b-q4_K_M",
+  "ollama": {
+    "host": "http://127.0.0.1:11434",
+    "connect_timeout_s": 3,
+    "rewrite_timeout_s": 10,
+    "chat_timeout_s": 180
+  },
+  "generation": {
+    "temperature": 0.1,
+    "top_p": 0.9,
+    "seed": 42,
+    "num_predict": 320,
+    "num_ctx": 8192,
+    "keep_alive": "10m",
+    "think": false,
+    "rewrite_temperature": 0.0,
+    "rewrite_num_predict": 48
+  },
+  "retrieval": {
+    "mode": "live",
+    "budget": 6000
+  },
+  "memory": {
+    "max_turns": 4,
+    "max_sessions": 100,
+    "ttl_minutes": 60
+  }
+}
