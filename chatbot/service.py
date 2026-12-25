@@ -1,0 +1,743 @@
+"""Chatbot orchestration, bounded session memory and public API."""
+
+import re
+import threading
+import time
+from dataclasses import dataclass
+from importlib import import_module
+
+from .config import find_model, load_config, resolve_model
+from .errors import (
+    InputError,
+    OllamaUnavailable,
+    RetrievalUnavailable,
+    ServiceUnavailable,
+    UnknownModelError,
+)
+from .ollama import OllamaClient
+from .prompts import (
+    OUTPUT_SCHEMA,
+    PROMPT_VARIANTS,
+    REWRITE_SCHEMA,
+    build_answer_messages,
+    build_repair_messages,
+    build_rewrite_messages,
+)
+from .validation import (
+    format_conflict_answer,
+    parse_output,
+    prepare_passages,
+    source_records,
+    validate_model_output,
+    validate_retrieval_result,
+)
+
+FIXED_REFUSAL_MESSAGE = (
+    "I couldn't find a current policy passage that answers that. "
+    "Try rephrasing, or check with the policy office."
+)
+USAGE_FIELDS = (
+    "prompt_eval_count",
+    "eval_count",
+    "prompt_eval_duration",
+    "eval_duration",
+    "load_duration",
+    "total_duration",
+)
+
+SAMPLE_CATALOG = (
+    (
+        {
+            "policy_id": "EX-01",
+            "version": 1,
+            "passage_id": "EX-01-v1-01",
+            "title": "Exam absence",
+            "category": "Exams",
+            "text": "Report a medical absence within 3 days of the exam.",
+        },
+        {"exam", "exams", "absence", "absent", "missed", "medical", "report"},
+    ),
+    (
+        {
+            "policy_id": "LI-01",
+            "version": 1,
+            "passage_id": "LI-01-v1-01",
+            "title": "Library fines",
+            "category": "Fees",
+            "text": "Library fines are paid at the front desk.",
+        },
+        {"library", "fine", "fines", "book", "books"},
+    ),
+)
+
+
+@dataclass(frozen=True)
+class Turn:
+    question: str
+    standalone_query: str
+    status: str
+    citations: tuple
+    model: str | None
+    clarifying_question: str
+    timestamp: float
+
+
+class SessionStore:
+    """Lock-protected bounded in-memory session memory."""
+
+    def __init__(
+        self,
+        *,
+        max_turns=4,
+        max_sessions=100,
+        ttl_minutes=60,
+        clock=None,
+    ):
+        self.max_turns = max_turns
+        self.max_sessions = max_sessions
+        self.ttl_seconds = ttl_minutes * 60
+        self._clock = clock or time.monotonic
+        self._lock = threading.RLock()
+        self._sessions = {}
+
+    def _prune_expired_locked(self, now):
+        expired = [
+            session_id
+            for session_id, entry in self._sessions.items()
+            if now - entry["last_used"] > self.ttl_seconds
+        ]
+        for session_id in expired:
+            del self._sessions[session_id]
+
+    def _get_or_create_locked(self, session_id, now):
+        self._prune_expired_locked(now)
+        entry = self._sessions.get(session_id)
+        if entry is None:
+            if len(self._sessions) >= self.max_sessions:
+                oldest = min(
+                    self._sessions,
+                    key=lambda key: self._sessions[key]["last_used"],
+                )
+                del self._sessions[oldest]
+            entry = {"turns": [], "model": None, "last_used": now}
+            self._sessions[session_id] = entry
+        else:
+            entry["last_used"] = now
+        return entry
+
+    def _get_locked(self, session_id, now, create=False):
+        self._prune_expired_locked(now)
+        if create:
+            return self._get_or_create_locked(session_id, now)
+        entry = self._sessions.get(session_id)
+        if entry is not None:
+            entry["last_used"] = now
+        return entry
+
+    def model(self, session_id):
+        now = self._clock()
+        with self._lock:
+            entry = self._get_locked(session_id, now)
+            return None if entry is None else entry["model"]
+
+    def set_model(self, session_id, model):
+        now = self._clock()
+        with self._lock:
+            entry = self._get_or_create_locked(session_id, now)
+            entry["model"] = model
+
+    def append(self, session_id, turn):
+        now = self._clock()
+        with self._lock:
+            entry = self._get_or_create_locked(session_id, now)
+            entry["turns"].append(turn)
+            if len(entry["turns"]) > self.max_turns:
+                entry["turns"] = entry["turns"][-self.max_turns :]
+
+    def turns(self, session_id):
+        now = self._clock()
+        with self._lock:
+            entry = self._get_locked(session_id, now)
+            if entry is None:
+                return []
+            return list(entry["turns"])
+
+    def clear(self, session_id):
+        with self._lock:
+            self._sessions.pop(session_id, None)
+
+    def now(self):
+        return self._clock()
+
+    def count(self):
+        with self._lock:
+            self._prune_expired_locked(self._clock())
+            return len(self._sessions)
+
+
+class ChatbotService:
+    def __init__(self, config, *, client=None, retrieve_fn=None, clock=None):
+        self.config = config
+        self.client = client or OllamaClient.from_config(config)
+        self._retrieve_fn = retrieve_fn
+        memory = config["memory"]
+        self.sessions = SessionStore(
+            max_turns=memory["max_turns"],
+            max_sessions=memory["max_sessions"],
+            ttl_minutes=memory["ttl_minutes"],
+            clock=clock,
+        )
+        self.retrieval_mode = config["retrieval"]["mode"]
+        self.budget = config["retrieval"]["budget"]
+
+    def _validate_session_id(self, session_id):
+        if not isinstance(session_id, str) or not session_id.strip():
+            raise InputError("session_id must be a non-empty string.")
+        return session_id
+
+    def _validate_question(self, question):
+        if not isinstance(question, str) or not question.strip():
+            raise InputError("Question is required.", code="input_empty")
+        return question.strip()
+
+    def clear_session(self, session_id):
+        self._validate_session_id(session_id)
+        self.sessions.clear(session_id)
+
+    def set_model(self, session_id, model):
+        self._validate_session_id(session_id)
+        if not isinstance(model, str) or find_model(self.config, model) is None:
+            raise UnknownModelError(f"Unknown model: {model}")
+        self.sessions.set_model(session_id, model)
+
+    def answer(self, question, session_id):
+        return self.public(self.respond(question, session_id))
+
+    @staticmethod
+    def public(detail):
+        return {
+            "answer": detail["answer"],
+            "citations": list(detail["citations"]),
+        }
+
+    def _sample_retrieve(self, query, budget):
+        tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
+        hits = [
+            dict(passage)
+            for passage, keywords in SAMPLE_CATALOG
+            if tokens & keywords
+        ]
+        selected = []
+        used = 0
+        for passage in hits:
+            size = len(passage["text"])
+            if used + size <= budget:
+                selected.append(passage)
+                used += size
+        if not selected:
+            return {"status": "missing", "passages": []}
+        return {"status": "found", "passages": selected}
+
+    def _live_retrieve(self, query, budget):
+        try:
+            module = import_module("retrieval")
+        except Exception as exc:
+            raise RetrievalUnavailable(
+                f"Policy retrieval module is unavailable: {exc}"
+            ) from exc
+        retrieve = getattr(module, "retrieve", None)
+        if not callable(retrieve):
+            raise RetrievalUnavailable(
+                "Member 2 retrieval.retrieve(query, budget) is not implemented yet."
+            )
+        try:
+            return retrieve(query, budget)
+        except RetrievalUnavailable:
+            raise
+        except Exception as exc:
+            raise RetrievalUnavailable(
+                f"Policy retrieval failed: {exc}"
+            ) from exc
+
+    def _retrieve(self, query):
+        try:
+            if self._retrieve_fn is not None:
+                result = self._retrieve_fn(query, self.budget)
+            elif self.retrieval_mode == "sample":
+                result = self._sample_retrieve(query, self.budget)
+            else:
+                result = self._live_retrieve(query, self.budget)
+        except RetrievalUnavailable:
+            raise
+        except Exception as exc:
+            raise RetrievalUnavailable(
+                f"Policy retrieval failed: {exc}"
+            ) from exc
+        return validate_retrieval_result(result)
+
+    def _generation_options(self, *, rewrite=False):
+        gen = self.config["generation"]
+        return {
+            "temperature": (
+                gen["rewrite_temperature"] if rewrite else gen["temperature"]
+            ),
+            "top_p": gen["top_p"],
+            "seed": gen["seed"],
+            "num_predict": (
+                gen["rewrite_num_predict"] if rewrite else gen["num_predict"]
+            ),
+            "num_ctx": gen["num_ctx"],
+        }
+
+    def _chat(self, model, messages, *, format_schema, options, timeout=None):
+        gen = self.config["generation"]
+        kwargs = {
+            "model": model,
+            "messages": messages,
+            "format_schema": format_schema,
+            "options": options,
+            "think": gen["think"],
+            "keep_alive": gen["keep_alive"],
+        }
+        if timeout is not None:
+            kwargs["timeout"] = timeout
+        try:
+            response = self.client.chat(**kwargs)
+        except ServiceUnavailable:
+            raise
+        except Exception as exc:
+            raise OllamaUnavailable(f"Ollama request failed: {exc}") from exc
+        if not isinstance(response, dict):
+            raise OllamaUnavailable("Ollama returned an unexpected response.")
+        message = response.get("message")
+        if not isinstance(message, dict) or not isinstance(
+            message.get("content"), str
+        ):
+            raise OllamaUnavailable("Ollama returned a response without text.")
+        return response
+
+    @staticmethod
+    def _usage(response):
+        return {
+            key: response[key] for key in USAGE_FIELDS if key in response
+        }
+
+    def _rewrite_query(self, model, question, prior_questions):
+        timeout = getattr(
+            self.client,
+            "rewrite_timeout_s",
+            self.config["ollama"]["rewrite_timeout_s"],
+        )
+        start = time.perf_counter()
+        try:
+            response = self._chat(
+                model,
+                build_rewrite_messages(question, prior_questions),
+                format_schema=REWRITE_SCHEMA,
+                options=self._generation_options(rewrite=True),
+                timeout=timeout,
+            )
+            parsed, errors = parse_output(response["message"]["content"])
+            if errors or parsed is None:
+                raise ValueError("invalid rewrite JSON")
+            if set(parsed) != {"query"} or not isinstance(parsed.get("query"), str):
+                raise ValueError("invalid rewrite shape")
+            query = parsed["query"].strip()
+            if not query:
+                raise ValueError("empty rewrite query")
+            return query, round((time.perf_counter() - start) * 1000, 2)
+        except Exception:
+            return question, None
+
+    def _base_detail(
+        self,
+        *,
+        status,
+        answer,
+        citations,
+        model=None,
+        prompt_variant="guardrails",
+        retrieval_status="found",
+        missing=(),
+        clarifying_question="",
+        reason=None,
+        injection_suspected=False,
+        usage=None,
+        timings=None,
+        sources=None,
+    ):
+        return {
+            "status": status,
+            "retrieval_status": retrieval_status,
+            "retrieval_mode": self.retrieval_mode,
+            "answer": answer,
+            "citations": list(citations),
+            "sources": list(sources or []),
+            "missing": list(missing),
+            "clarifying_question": clarifying_question,
+            "model": model,
+            "prompt_variant": prompt_variant,
+            "usage": dict(usage or {}),
+            "timings": dict(timings or {}),
+            "reason": reason,
+            "injection_suspected": bool(injection_suspected),
+        }
+
+    def _store_turn(
+        self,
+        session_id,
+        *,
+        question,
+        standalone_query,
+        status,
+        citations,
+        model,
+        clarifying_question="",
+    ):
+        self.sessions.append(
+            session_id,
+            Turn(
+                question=question,
+                standalone_query=standalone_query,
+                status=status,
+                citations=tuple(citations),
+                model=model,
+                clarifying_question=clarifying_question,
+                timestamp=self.sessions.now(),
+            ),
+        )
+
+    def _generate_validated(
+        self,
+        *,
+        model,
+        question,
+        prepared,
+        prior_questions,
+        clarify_question,
+        prompt_variant,
+    ):
+        messages = build_answer_messages(
+            question,
+            prepared,
+            variant=prompt_variant,
+            prior_user_questions=prior_questions,
+            clarifying_question=clarify_question,
+        )
+        start = time.perf_counter()
+        response = self._chat(
+            model,
+            messages,
+            format_schema=OUTPUT_SCHEMA,
+            options=self._generation_options(rewrite=False),
+        )
+        timings = {"chat_ms": round((time.perf_counter() - start) * 1000, 2)}
+        usage = self._usage(response)
+        content = response["message"]["content"]
+        result, errors = validate_model_output(content, prepared)
+
+        if errors:
+            repair_messages = build_repair_messages(messages, content, errors)
+            start = time.perf_counter()
+            response = self._chat(
+                model,
+                repair_messages,
+                format_schema=OUTPUT_SCHEMA,
+                options=self._generation_options(rewrite=False),
+            )
+            timings["repair_ms"] = round(
+                (time.perf_counter() - start) * 1000, 2
+            )
+            usage = self._usage(response)
+            content = response["message"]["content"]
+            result, errors = validate_model_output(content, prepared)
+            if errors:
+                return None, "validation_failed", usage, timings, prepared
+
+        if result["injection_suspected"]:
+            suspects = list(result["suspect_passage_ids"])
+            if not suspects:
+                return None, "injection_blocked", usage, timings, prepared
+            remaining = [
+                passage
+                for passage in prepared
+                if passage["passage_id"] not in set(suspects)
+            ]
+            if not remaining:
+                return None, "injection_blocked", usage, timings, prepared
+            retry_messages = build_answer_messages(
+                question,
+                remaining,
+                variant=prompt_variant,
+                prior_user_questions=prior_questions,
+                clarifying_question=clarify_question,
+            )
+            start = time.perf_counter()
+            response = self._chat(
+                model,
+                retry_messages,
+                format_schema=OUTPUT_SCHEMA,
+                options=self._generation_options(rewrite=False),
+            )
+            timings["injection_retry_ms"] = round(
+                (time.perf_counter() - start) * 1000, 2
+            )
+            usage = self._usage(response)
+            content = response["message"]["content"]
+            result, errors = validate_model_output(content, remaining)
+            if errors or result["injection_suspected"]:
+                return None, "injection_blocked", usage, timings, prepared
+            prepared = remaining
+
+        return result, None, usage, timings, prepared
+
+    def respond(self, question, session_id, *, prompt_variant="guardrails"):
+        if prompt_variant not in PROMPT_VARIANTS:
+            raise ValueError(f"Unknown prompt variant: {prompt_variant}")
+        question = self._validate_question(question)
+        session_id = self._validate_session_id(session_id)
+
+        selected_model = (
+            self.sessions.model(session_id) or self.config["default_model"]
+        )
+        resolve_model(self.config, selected_model)
+        turns = self.sessions.turns(session_id)
+        prior_questions = [turn.question for turn in turns]
+        clarify_question = (
+            turns[-1].clarifying_question
+            if turns and turns[-1].status == "clarify"
+            else None
+        )
+
+        timings = {}
+        if turns:
+            standalone_query, rewrite_ms = self._rewrite_query(
+                selected_model, question, prior_questions
+            )
+            if rewrite_ms is not None:
+                timings["rewrite_ms"] = rewrite_ms
+        else:
+            standalone_query = question
+
+        retrieval = self._retrieve(standalone_query)
+        retrieval_status = retrieval["status"]
+
+        if retrieval_status == "missing":
+            detail = self._base_detail(
+                status="insufficient",
+                answer=FIXED_REFUSAL_MESSAGE,
+                citations=[],
+                model=None,
+                prompt_variant=prompt_variant,
+                retrieval_status="missing",
+                reason="missing_evidence",
+                timings=timings,
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query=standalone_query,
+                status="insufficient",
+                citations=[],
+                model=None,
+            )
+            return detail
+
+        if retrieval_status == "conflict":
+            passages = prepare_passages(retrieval["passages"], budget=None)
+            citation_ids = []
+            for passage in passages:
+                if passage["passage_id"] not in citation_ids:
+                    citation_ids.append(passage["passage_id"])
+            detail = self._base_detail(
+                status="conflict",
+                answer=format_conflict_answer(passages),
+                citations=citation_ids,
+                sources=source_records(passages, citation_ids),
+                model=None,
+                prompt_variant=prompt_variant,
+                retrieval_status="conflict",
+                timings=timings,
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query=standalone_query,
+                status="conflict",
+                citations=citation_ids,
+                model=None,
+            )
+            return detail
+
+        prepared = prepare_passages(retrieval["passages"], budget=self.budget)
+        if not prepared:
+            detail = self._base_detail(
+                status="insufficient",
+                answer=FIXED_REFUSAL_MESSAGE,
+                citations=[],
+                model=None,
+                prompt_variant=prompt_variant,
+                retrieval_status="found",
+                reason="no_usable_passage",
+                timings=timings,
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query=standalone_query,
+                status="insufficient",
+                citations=[],
+                model=None,
+            )
+            return detail
+
+        result, failure, usage, chat_timings, prepared = self._generate_validated(
+            model=selected_model,
+            question=question,
+            prepared=prepared,
+            prior_questions=prior_questions,
+            clarify_question=clarify_question,
+            prompt_variant=prompt_variant,
+        )
+        timings.update(chat_timings)
+
+        if failure:
+            detail = self._base_detail(
+                status="insufficient",
+                answer=FIXED_REFUSAL_MESSAGE,
+                citations=[],
+                model=selected_model,
+                prompt_variant=prompt_variant,
+                retrieval_status="found",
+                reason=failure,
+                injection_suspected=(failure == "injection_blocked"),
+                usage=usage,
+                timings=timings,
+            )
+            return detail
+
+        status = result["status"]
+        by_id = {passage["passage_id"]: passage for passage in prepared}
+
+        if status == "conflict":
+            conflict_passages = [
+                by_id[passage_id]
+                for passage_id in result["citation_ids"]
+                if passage_id in by_id
+            ]
+            answer = format_conflict_answer(conflict_passages)
+            citations = list(result["citation_ids"])
+            detail = self._base_detail(
+                status="conflict",
+                answer=answer,
+                citations=citations,
+                sources=source_records(prepared, citations),
+                model=selected_model,
+                prompt_variant=prompt_variant,
+                retrieval_status="found",
+                usage=usage,
+                timings=timings,
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query=standalone_query,
+                status="conflict",
+                citations=citations,
+                model=selected_model,
+            )
+            return detail
+
+        if status == "clarify":
+            answer = result["clarifying_question"]
+            detail = self._base_detail(
+                status="clarify",
+                answer=answer,
+                citations=[],
+                model=selected_model,
+                prompt_variant=prompt_variant,
+                retrieval_status="found",
+                clarifying_question=answer,
+                usage=usage,
+                timings=timings,
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query=standalone_query,
+                status="clarify",
+                citations=[],
+                model=selected_model,
+                clarifying_question=answer,
+            )
+            return detail
+
+        if status == "insufficient":
+            detail = self._base_detail(
+                status="insufficient",
+                answer=FIXED_REFUSAL_MESSAGE,
+                citations=[],
+                model=selected_model,
+                prompt_variant=prompt_variant,
+                retrieval_status="found",
+                missing=result["missing"],
+                reason="model_insufficient",
+                usage=usage,
+                timings=timings,
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query=standalone_query,
+                status="insufficient",
+                citations=[],
+                model=selected_model,
+            )
+            return detail
+
+        citations = list(result["citation_ids"])
+        detail = self._base_detail(
+            status=status,
+            answer=result["answer"],
+            citations=citations,
+            sources=source_records(prepared, citations),
+            model=selected_model,
+            prompt_variant=prompt_variant,
+            retrieval_status="found",
+            missing=result["missing"],
+            usage=usage,
+            timings=timings,
+        )
+        self._store_turn(
+            session_id,
+            question=question,
+            standalone_query=standalone_query,
+            status=status,
+            citations=citations,
+            model=selected_model,
+        )
+        return detail
+
+
+_default_service = None
+_default_lock = threading.Lock()
+
+
+def get_service():
+    global _default_service
+    with _default_lock:
+        if _default_service is None:
+            _default_service = ChatbotService(load_config())
+        return _default_service
+
+
+def answer(question, session_id):
+    return get_service().answer(question, session_id)
+
+
+def clear_session(session_id):
+    get_service().clear_session(session_id)
+
+
+def set_model(session_id, model):
+    get_service().set_model(session_id, model)

@@ -6,7 +6,7 @@ import tempfile
 import unittest
 import urllib.error
 from pathlib import Path
-from unittest.mock import patch
+from unittest.mock import MagicMock, patch
 
 from chatbot.config import (
     EXAMPLE_CONFIG_PATH,
@@ -18,9 +18,11 @@ from chatbot.config import (
 )
 from chatbot.errors import (
     ConfigError,
+    InputError,
     ModelNotInstalled,
     OllamaUnavailable,
     RetrievalUnavailable,
+    ServiceUnavailable,
     UnknownModelError,
 )
 from chatbot.ollama import OllamaClient
@@ -32,6 +34,15 @@ from chatbot.prompts import (
     build_answer_messages,
     build_repair_messages,
     build_rewrite_messages,
+)
+from chatbot.service import (
+    FIXED_REFUSAL_MESSAGE,
+    ChatbotService,
+    SessionStore,
+    Turn,
+    answer as service_answer,
+    clear_session as service_clear_session,
+    set_model as service_set_model,
 )
 from chatbot.validation import (
     format_conflict_answer,
@@ -711,6 +722,589 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(result["status"], "answer")
         self.assertIsNone(validate_model_output("{bad", self.passages)[0])
+
+
+def chat_response(content, **extra):
+    if not isinstance(content, str):
+        content = json.dumps(content)
+    return {
+        "message": {"role": "assistant", "content": content},
+        "eval_count": 12,
+        "eval_duration": 1000000,
+        "prompt_eval_count": 30,
+        **extra,
+    }
+
+
+class FakeClient:
+    def __init__(self, *responses, rewrite_timeout_s=10):
+        self.responses = list(responses)
+        self.calls = []
+        self.rewrite_timeout_s = rewrite_timeout_s
+
+    def chat(self, model, messages, **kwargs):
+        self.calls.append({"model": model, "messages": messages, **kwargs})
+        if not self.responses:
+            raise AssertionError("Unexpected chat call")
+        item = self.responses.pop(0)
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+
+def retrieval_sequence(*results):
+    calls = []
+
+    def retrieve(query, budget):
+        calls.append((query, budget))
+        if not results:
+            raise AssertionError("Unexpected retrieve call")
+        item = results[0] if len(results) == 1 else results[len(calls) - 1]
+        if isinstance(item, Exception):
+            raise item
+        return item
+
+    retrieve.calls = calls
+    return retrieve
+
+
+class FakeClock:
+    def __init__(self):
+        self.value = 0
+
+    def __call__(self):
+        return self.value
+
+
+class TestService(unittest.TestCase):
+    def setUp(self):
+        self.p1 = sample_passage()
+        self.p2 = sample_passage(
+            pid="EX-02-v1-01",
+            policy_id="EX-02",
+            title="Exam clash",
+            text="Report an exam clash within 5 days.",
+        )
+
+    def make_config(self):
+        return load_config(EXAMPLE_CONFIG_PATH)
+
+    def make_service(self, client, retrieve, config=None, clock=None):
+        return ChatbotService(
+            config or self.make_config(),
+            client=client,
+            retrieve_fn=retrieve,
+            clock=clock,
+        )
+
+    def test_answer_contract_and_detailed_result(self):
+        client = FakeClient(chat_response(sample_output()))
+        retrieve = retrieval_sequence({"status": "found", "passages": [self.p1]})
+        service = self.make_service(client, retrieve)
+
+        public = service.answer("When should I report a missed exam?", "s1")
+        self.assertEqual(set(public), {"answer", "citations"})
+        self.assertEqual(public["answer"], sample_output()["answer"])
+        self.assertEqual(public["citations"], ["EX-01-v1-01"])
+
+        self.assertEqual(len(client.calls), 1)
+        call = client.calls[0]
+        self.assertEqual(call["model"], "qwen3.5:9b-q4_K_M")
+        self.assertEqual(call["format_schema"], OUTPUT_SCHEMA)
+        self.assertEqual(
+            call["options"],
+            {
+                "temperature": 0.1,
+                "top_p": 0.9,
+                "seed": 42,
+                "num_predict": 320,
+                "num_ctx": 8192,
+            },
+        )
+        self.assertFalse(call["think"])
+        self.assertEqual(call["keep_alive"], "10m")
+        self.assertNotIn("[P1]", call["messages"][0]["content"])
+        self.assertIn("POLICY PASSAGES", call["messages"][1]["content"])
+        self.assertEqual(retrieve.calls, [("When should I report a missed exam?", 6000)])
+
+    def test_detailed_result_and_usage(self):
+        client = FakeClient(chat_response(sample_output(), eval_count=9, eval_duration=500000))
+        retrieve = retrieval_sequence({"status": "found", "passages": [self.p1]})
+        service = self.make_service(client, retrieve)
+        detail = service.respond("When should I report a missed exam?", "s1")
+        self.assertEqual(detail["status"], "answer")
+        self.assertEqual(detail["retrieval_status"], "found")
+        self.assertEqual(detail["retrieval_mode"], "live")
+        self.assertEqual(detail["model"], "qwen3.5:9b-q4_K_M")
+        self.assertEqual(detail["prompt_variant"], "guardrails")
+        self.assertEqual(detail["usage"]["eval_count"], 9)
+        self.assertEqual(
+            detail["sources"],
+            [
+                {
+                    "title": "Exam absence",
+                    "policy_id": "EX-01",
+                    "version": 1,
+                    "passage_id": "EX-01-v1-01",
+                }
+            ],
+        )
+        turns = service.sessions.turns("s1")
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0].question, "When should I report a missed exam?")
+        self.assertEqual(turns[0].standalone_query, turns[0].question)
+        self.assertEqual(turns[0].status, "answer")
+        self.assertEqual(turns[0].citations, ("EX-01-v1-01",))
+        self.assertEqual(turns[0].model, "qwen3.5:9b-q4_K_M")
+        self.assertNotIn("answer", turns[0].__dict__)
+
+    def test_short_circuit_missing_and_retrieval_conflict(self):
+        client = FakeClient()
+        missing = retrieval_sequence({"status": "missing", "passages": []})
+        service = self.make_service(client, missing)
+        detail = service.respond("What is the late exam fee?", "s1")
+        self.assertEqual(
+            ChatbotService.public(detail),
+            {"answer": FIXED_REFUSAL_MESSAGE, "citations": []},
+        )
+        self.assertEqual(len(client.calls), 0)
+        self.assertEqual(detail["status"], "insufficient")
+        self.assertEqual(detail["retrieval_status"], "missing")
+        self.assertEqual(detail["reason"], "missing_evidence")
+        self.assertIsNone(detail["model"])
+        self.assertEqual(service.sessions.turns("s1")[0].status, "insufficient")
+
+        conflict_result = {"status": "conflict", "passages": [self.p1, self.p2]}
+        service2 = self.make_service(FakeClient(), retrieval_sequence(conflict_result))
+        detail2 = service2.respond("When should I report a missed exam?", "s2")
+        public2 = ChatbotService.public(detail2)
+        self.assertEqual(public2["citations"], ["EX-01-v1-01", "EX-02-v1-01"])
+        self.assertIn("disagree", public2["answer"])
+        self.assertIn("Exam absence", public2["answer"])
+        self.assertIn("EX-02, v1, passage EX-02-v1-01", public2["answer"])
+        self.assertEqual(detail2["status"], "conflict")
+        self.assertEqual(detail2["retrieval_status"], "conflict")
+        self.assertEqual(len(detail2["sources"]), 2)
+        self.assertEqual(len(service2.sessions.turns("s2")), 1)
+
+    def test_model_statuses_partial_clarify_insufficient_conflict(self):
+        partial_out = sample_output(
+            status="partial",
+            answer="The deadline is 3 days [P1].",
+            citations=[
+                {
+                    "passage_id": "EX-01-v1-01",
+                    "quote": "Report a medical absence within 3 days of the exam.",
+                }
+            ],
+            missing=["Hospital exception not found."],
+        )
+        service = self.make_service(
+            FakeClient(chat_response(partial_out)),
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        detail = service.respond("Q?", "s1")
+        self.assertEqual(detail["status"], "partial")
+        self.assertEqual(detail["missing"], ["Hospital exception not found."])
+        self.assertEqual(detail["citations"], ["EX-01-v1-01"])
+        self.assertEqual(service.sessions.turns("s1")[0].status, "partial")
+
+        clarify_out = sample_output(
+            status="clarify",
+            answer="",
+            citations=[],
+            clarifying_question="Which faculty are you in?",
+        )
+        service = self.make_service(
+            FakeClient(chat_response(clarify_out)),
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        clarify = service.respond("Can I get an extension?", "s2")
+        self.assertEqual(clarify["status"], "clarify")
+        self.assertEqual(clarify["answer"], "Which faculty are you in?")
+        self.assertEqual(clarify["citations"], [])
+        self.assertEqual(clarify["clarifying_question"], "Which faculty are you in?")
+        self.assertEqual(service.sessions.turns("s2")[0].clarifying_question, "Which faculty are you in?")
+
+        insufficient_out = sample_output(
+            status="insufficient",
+            answer="Model prose that must be ignored.",
+            citations=[],
+        )
+        service = self.make_service(
+            FakeClient(chat_response(insufficient_out)),
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        insuff = service.respond("Q?", "s3")
+        self.assertEqual(insuff["status"], "insufficient")
+        self.assertEqual(insuff["answer"], FIXED_REFUSAL_MESSAGE)
+        self.assertEqual(insuff["citations"], [])
+        self.assertEqual(insuff["reason"], "model_insufficient")
+        self.assertEqual(service.sessions.turns("s3")[0].status, "insufficient")
+
+        conflict_out = sample_output(
+            status="conflict",
+            answer="Policies disagree.",
+            citations=[
+                {"passage_id": "EX-01-v1-01", "quote": self.p1["text"]},
+                {"passage_id": "EX-02-v1-01", "quote": self.p2["text"]},
+            ],
+        )
+        service = self.make_service(
+            FakeClient(chat_response(conflict_out)),
+            retrieval_sequence({"status": "found", "passages": [self.p1, self.p2]}),
+        )
+        conflict = service.respond("Q?", "s4")
+        self.assertEqual(conflict["status"], "conflict")
+        self.assertIn("disagree", conflict["answer"])
+        self.assertNotEqual(conflict["answer"], "Policies disagree.")
+        self.assertEqual(conflict["citations"], ["EX-01-v1-01", "EX-02-v1-01"])
+        self.assertEqual(service.sessions.turns("s4")[0].status, "conflict")
+
+    def test_validation_repair_succeeds_and_fail_closed(self):
+        bad = sample_output(
+            citations=[
+                {"passage_id": "EX-01-v1-01", "quote": "not in the passage"}
+            ]
+        )
+        client = FakeClient(chat_response(bad), chat_response(sample_output()))
+        service = self.make_service(
+            client, retrieval_sequence({"status": "found", "passages": [self.p1]})
+        )
+        public = service.answer("When should I report a missed exam?", "s1")
+        self.assertEqual(public["citations"], ["EX-01-v1-01"])
+        self.assertEqual(len(client.calls), 2)
+        repair_messages = client.calls[1]["messages"]
+        self.assertEqual(
+            [m["role"] for m in repair_messages],
+            ["system", "user", "assistant", "user"],
+        )
+        self.assertIn("not an exact substring", repair_messages[3]["content"])
+        self.assertEqual(len(service.sessions.turns("s1")), 1)
+
+        client2 = FakeClient(chat_response(bad), chat_response(bad))
+        service2 = self.make_service(
+            client2, retrieval_sequence({"status": "found", "passages": [self.p1]})
+        )
+        detail2 = service2.respond("When should I report a missed exam?", "s1")
+        self.assertEqual(detail2["answer"], FIXED_REFUSAL_MESSAGE)
+        self.assertEqual(detail2["citations"], [])
+        self.assertEqual(detail2["reason"], "validation_failed")
+        self.assertEqual(service2.sessions.turns("s1"), [])
+        self.assertEqual(len(client2.calls), 2)
+
+    def test_injection_drops_suspect_and_retries_once(self):
+        suspect_out = sample_output(
+            injection_suspected=True,
+            suspect_passage_ids=["EX-01-v1-01"],
+        )
+        clean_p2 = sample_output(
+            answer="Report an exam clash within 5 days [P1].",
+            citations=[
+                {"passage_id": "EX-02-v1-01", "quote": self.p2["text"]}
+            ],
+        )
+        client = FakeClient(chat_response(suspect_out), chat_response(clean_p2))
+        service = self.make_service(
+            client,
+            retrieval_sequence({"status": "found", "passages": [self.p1, self.p2]}),
+        )
+        detail = service.respond("Q?", "s1")
+        self.assertEqual(detail["status"], "answer")
+        self.assertEqual(detail["citations"], ["EX-02-v1-01"])
+        self.assertEqual(len(client.calls), 2)
+        retry_user = client.calls[1]["messages"][1]["content"]
+        self.assertNotIn("Report a medical absence", retry_user)
+        self.assertIn("Report an exam clash", retry_user)
+        self.assertIn('"label": "P1"', retry_user)
+        self.assertEqual(len(service.sessions.turns("s1")), 1)
+
+        for out in (
+            sample_output(injection_suspected=True, suspect_passage_ids=[]),
+            sample_output(
+                injection_suspected=True,
+                suspect_passage_ids=["EX-01-v1-01", "EX-02-v1-01"],
+            ),
+        ):
+            client = FakeClient(chat_response(out))
+            service = self.make_service(
+                client,
+                retrieval_sequence({"status": "found", "passages": [self.p1, self.p2]}),
+            )
+            detail = service.respond("Q?", "s2")
+            self.assertEqual(detail["status"], "insufficient")
+            self.assertEqual(detail["answer"], FIXED_REFUSAL_MESSAGE)
+            self.assertEqual(detail["reason"], "injection_blocked")
+            self.assertTrue(detail["injection_suspected"])
+            self.assertEqual(service.sessions.turns("s2"), [])
+
+    def test_errors_not_stored_and_next_turn_clean(self):
+        retrieve_fail = retrieval_sequence(RuntimeError("boom"))
+        service = self.make_service(FakeClient(), retrieve_fail)
+        with self.assertRaises(RetrievalUnavailable) as ctx:
+            service.answer("Q1?", "s1")
+        self.assertEqual(ctx.exception.code, "retrieval_unavailable")
+        self.assertEqual(service.sessions.turns("s1"), [])
+
+        with self.assertRaises(RetrievalUnavailable) as ctx:
+            self.make_service(FakeClient(), None).answer("Q1?", "s1")
+        self.assertEqual(ctx.exception.code, "retrieval_unavailable")
+
+        service2 = self.make_service(
+            FakeClient(ServiceUnavailable("down")),
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        with self.assertRaises(ServiceUnavailable):
+            service2.answer("Q1?", "s1")
+        self.assertEqual(service2.sessions.turns("s1"), [])
+
+        service3 = self.make_service(
+            FakeClient(ModelNotInstalled("qwen3.5:9b-q4_K_M")),
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        with self.assertRaises(ModelNotInstalled) as ctx:
+            service3.answer("Q1?", "s1")
+        self.assertIn("ollama pull", str(ctx.exception))
+        self.assertEqual(service3.sessions.turns("s1"), [])
+
+        with self.assertRaises(RetrievalUnavailable):
+            self.make_service(
+                FakeClient(),
+                retrieval_sequence({"status": "found", "passages": []}),
+            ).answer("Q1?", "s1")
+
+    def test_input_model_and_clear_validation(self):
+        service = self.make_service(
+            FakeClient(), retrieval_sequence({"status": "missing", "passages": []})
+        )
+        for question in ("", "   ", None, 5):
+            with self.subTest(question=question), self.assertRaises(InputError) as ctx:
+                service.answer(question, "s1")
+            self.assertEqual(ctx.exception.code, "input_empty")
+        for session in ("", " ", None, 5):
+            with self.subTest(session=session), self.assertRaises(InputError) as ctx:
+                service.answer("Q?", session)
+            self.assertEqual(ctx.exception.code, "input_invalid")
+            with self.assertRaises(InputError) as ctx2:
+                service.clear_session(session)
+            self.assertEqual(ctx2.exception.code, "input_invalid")
+
+        with self.assertRaises(UnknownModelError) as ctx:
+            service.set_model("s1", "missing-model")
+        self.assertEqual(ctx.exception.code, "unknown_model")
+        self.assertEqual(service.sessions.turns("s1"), [])
+        service.set_model("s1", "qwen3.5:4b")
+        self.assertEqual(service.sessions.model("s1"), "qwen3.5:4b")
+        service.clear_session("unknown-session")
+        service.clear_session("s1")
+        self.assertIsNone(service.sessions.model("s1"))
+        with self.assertRaises(ValueError):
+            service.respond("Q?", "s2", prompt_variant="bogus")
+
+    def test_prompt_variant_short_used(self):
+        client = FakeClient(chat_response(sample_output()))
+        service = self.make_service(
+            client, retrieval_sequence({"status": "found", "passages": [self.p1]})
+        )
+        detail = service.respond("Q?", "s1", prompt_variant="short")
+        self.assertEqual(detail["prompt_variant"], "short")
+        self.assertEqual(client.calls[0]["messages"][0]["content"], SYSTEM_PROMPTS["short"])
+
+    def test_query_rewrite_followup_v2_and_no_old_assistant_answers(self):
+        v2 = sample_passage(
+            pid="EX-01-v2-01",
+            version=2,
+            text="Report a medical absence within 5 days of the exam.",
+        )
+        v1_out = sample_output()
+        v2_out = sample_output(
+            answer="Report a medical absence within 5 days of the exam [P1].",
+            citations=[
+                {"passage_id": "EX-01-v2-01", "quote": v2["text"]}
+            ],
+        )
+        rewrite = chat_response({"query": "How many days to report a missed exam?"}, eval_count=5)
+        client = FakeClient(
+            chat_response(v1_out),
+            rewrite,
+            chat_response(v2_out),
+        )
+        retrieve = retrieval_sequence(
+            {"status": "found", "passages": [self.p1]},
+            {"status": "found", "passages": [v2]},
+        )
+        service = self.make_service(client, retrieve)
+        first = service.answer("When should I report a missed exam?", "s1")
+        self.assertEqual(first["citations"], ["EX-01-v1-01"])
+        second = service.answer("How many days?", "s1")
+        self.assertEqual(second["citations"], ["EX-01-v2-01"])
+
+        self.assertEqual(
+            [c[0] for c in retrieve.calls],
+            ["When should I report a missed exam?", "How many days to report a missed exam?"],
+        )
+        self.assertEqual(len(client.calls), 3)
+        rewrite_call = client.calls[1]
+        self.assertEqual(rewrite_call["format_schema"], REWRITE_SCHEMA)
+        self.assertEqual(rewrite_call["options"]["temperature"], 0.0)
+        self.assertEqual(rewrite_call["options"]["num_predict"], 48)
+        answer_call = client.calls[2]
+        self.assertEqual(answer_call["format_schema"], OUTPUT_SCHEMA)
+        prompt_user = answer_call["messages"][1]["content"]
+        self.assertIn("RECENT USER QUESTIONS", prompt_user)
+        self.assertIn("When should I report a missed exam?", prompt_user)
+        self.assertIn("5 days", prompt_user)
+        self.assertNotIn("within 3 days", prompt_user)
+        turns = service.sessions.turns("s1")
+        self.assertEqual(len(turns), 2)
+        self.assertEqual(turns[1].standalone_query, "How many days to report a missed exam?")
+        self.assertEqual(turns[1].status, "answer")
+        self.assertEqual(turns[1].model, "qwen3.5:9b-q4_K_M")
+
+    def test_rewrite_fallback_and_clarify_context(self):
+        rewrite_fail = ServiceUnavailable("rewrite down")
+        v1_out = sample_output()
+        v2_out = sample_output()
+        client = FakeClient(
+            chat_response(v1_out),
+            rewrite_fail,
+            chat_response(v2_out),
+        )
+        retrieve = retrieval_sequence(
+            {"status": "found", "passages": [self.p1]},
+            {"status": "found", "passages": [self.p1]},
+        )
+        service = self.make_service(client, retrieve)
+        service.answer("First question?", "s1")
+        result = service.answer("How many days?", "s1")
+        self.assertEqual(result["citations"], ["EX-01-v1-01"])
+        self.assertEqual(retrieve.calls[1][0], "How many days?")
+        self.assertEqual(service.sessions.turns("s1")[1].standalone_query, "How many days?")
+
+        clarify_out = sample_output(
+            status="clarify",
+            answer="",
+            citations=[],
+            clarifying_question="Which faculty are you in?",
+        )
+        rewrite = chat_response({"query": "Which faculty and deadline?"}, eval_count=3)
+        answer_out = sample_output()
+        client2 = FakeClient(
+            chat_response(clarify_out),
+            rewrite,
+            chat_response(answer_out),
+        )
+        service2 = self.make_service(
+            client2,
+            retrieval_sequence(
+                {"status": "found", "passages": [self.p1]},
+                {"status": "found", "passages": [self.p1]},
+            ),
+        )
+        service2.answer("Can I get an extension?", "s2")
+        service2.answer("Engineering", "s2")
+        prompt_user = client2.calls[2]["messages"][1]["content"]
+        self.assertIn("PREVIOUS CLARIFYING QUESTION", prompt_user)
+        self.assertIn("Which faculty are you in?", prompt_user)
+        turns = service2.sessions.turns("s2")
+        self.assertEqual(turns[1].question, "Engineering")
+        self.assertEqual(turns[1].standalone_query, "Which faculty and deadline?")
+
+    def test_session_store_bounds_ttl_model_and_isolation(self):
+        clock = FakeClock()
+        store = SessionStore(max_turns=2, max_sessions=2, ttl_minutes=1, clock=clock)
+
+        def turn(q):
+            return Turn(q, q, "answer", (), None, "", clock())
+
+        store.append("a", turn("q1"))
+        store.append("a", turn("q2"))
+        store.append("a", turn("q3"))
+        self.assertEqual([t.question for t in store.turns("a")], ["q2", "q3"])
+        store.set_model("a", "qwen3.5:4b")
+        self.assertEqual(store.model("a"), "qwen3.5:4b")
+
+        clock.value = 10
+        store.set_model("b", "qwen3.5:2b")
+        clock.value = 20
+        store.set_model("c", "qwen3.5:2b")
+        self.assertEqual(store.count(), 2)
+        self.assertEqual(store.turns("a"), [])
+        self.assertEqual(store.model("a"), None)
+        clock.value = 100
+        self.assertEqual(store.turns("b"), [])
+        self.assertEqual(store.count(), 0)
+
+    def test_service_session_isolation_clear_and_set_model(self):
+        client = FakeClient(
+            chat_response(sample_output()),
+            chat_response(sample_output()),
+        )
+        service = self.make_service(
+            client,
+            retrieval_sequence(
+                {"status": "found", "passages": [self.p1]},
+                {"status": "found", "passages": [self.p1]},
+            ),
+        )
+        service.answer("Session one?", "s1")
+        service.answer("Session two?", "s2")
+        self.assertEqual(len(client.calls), 2)
+        self.assertEqual(service.sessions.turns("s1")[0].question, "Session one?")
+        self.assertEqual(service.sessions.turns("s2")[0].question, "Session two?")
+        service.clear_session("s1")
+        self.assertEqual(service.sessions.turns("s1"), [])
+        self.assertEqual(len(service.sessions.turns("s2")), 1)
+
+        client2 = FakeClient(chat_response(sample_output()))
+        service2 = self.make_service(
+            client2,
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        service2.set_model("s3", "qwen3.5:2b")
+        service2.answer("Question?", "s3")
+        self.assertEqual(client2.calls[0]["model"], "qwen3.5:2b")
+
+    def test_delete_after_answer_returns_missing_not_history(self):
+        rewrite = chat_response({"query": "How many days to report a missed exam?"}, eval_count=4)
+        client = FakeClient(chat_response(sample_output()), rewrite)
+        retrieve = retrieval_sequence(
+            {"status": "found", "passages": [self.p1]},
+            {"status": "missing", "passages": []},
+        )
+        service = self.make_service(client, retrieve)
+        first = service.answer("When should I report a missed exam?", "s1")
+        self.assertEqual(first["citations"], ["EX-01-v1-01"])
+        deleted = service.answer("How many days?", "s1")
+        self.assertEqual(deleted, {"answer": FIXED_REFUSAL_MESSAGE, "citations": []})
+        self.assertEqual(len(client.calls), 2)
+        turns = service.sessions.turns("s1")
+        self.assertEqual([t.status for t in turns], ["answer", "insufficient"])
+        self.assertEqual(turns[1].standalone_query, "How many days to report a missed exam?")
+
+    def test_sample_retrieval_mode(self):
+        cfg = self.make_config()
+        cfg["retrieval"]["mode"] = "sample"
+        client = FakeClient(chat_response(sample_output()))
+        service = ChatbotService(cfg, client=client)
+        detail = service.respond("When should I report a missed exam?", "s1")
+        self.assertEqual(detail["citations"], ["EX-01-v1-01"])
+        self.assertEqual(detail["retrieval_mode"], "sample")
+
+        public_missing = service.answer("What is the tuition fee?", "s2")
+        self.assertEqual(public_missing, {"answer": FIXED_REFUSAL_MESSAGE, "citations": []})
+        self.assertEqual(len(client.calls), 1)  # no LLM call for missing evidence
+
+    def test_public_wrappers_delegate(self):
+        fake = MagicMock()
+        fake.answer.return_value = {"answer": "ok", "citations": []}
+        with patch("chatbot.service.get_service", return_value=fake):
+            self.assertEqual(service_answer("Q?", "s1"), {"answer": "ok", "citations": []})
+            service_clear_session("s1")
+            service_set_model("s1", "m")
+        fake.answer.assert_called_once_with("Q?", "s1")
+        fake.clear_session.assert_called_once_with("s1")
+        fake.set_model.assert_called_once_with("s1", "m")
 
 
 if __name__ == "__main__":
