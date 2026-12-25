@@ -3,6 +3,8 @@ import json
 import os
 import socket
 import tempfile
+import threading
+import time
 import unittest
 import urllib.error
 from pathlib import Path
@@ -723,6 +725,37 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(result["status"], "answer")
         self.assertIsNone(validate_model_output("{bad", self.passages)[0])
 
+    def test_rejects_unsafe_markup(self):
+        unsafe_answers = [
+            "<b>Report within 3 days</b> [P1].",
+            "Report within 3 days [P1], see [policy](https://evil.example) [P1].",
+            "Report within 3 days [P1], ![img](https://evil.example/x.png) [P1].",
+            "Report within 3 days [P1], see https://evil.example [P1].",
+            "Report within 3 days [P1], see www.evil.example [P1].",
+        ]
+        for answer in unsafe_answers:
+            with self.subTest(answer=answer):
+                result, errors = validate_output_data(
+                    sample_output(answer=answer), [self.p1]
+                )
+                self.assertIsNone(result)
+                self.assertTrue(any("HTML" in error for error in errors))
+        result, errors = validate_output_data(
+            sample_output(answer="Deadline < 3 days [P1]."), [self.p1]
+        )
+        self.assertEqual(errors, [])
+        self.assertIsNotNone(result)
+        result, errors = validate_output_data(
+            sample_output(
+                status="clarify",
+                answer="",
+                citations=[],
+                clarifying_question="<b>Which faculty?</b>",
+            ),
+            [self.p1],
+        )
+        self.assertIsNone(result)
+
 
 def chat_response(content, **extra):
     if not isinstance(content, str):
@@ -1305,6 +1338,124 @@ class TestService(unittest.TestCase):
         fake.answer.assert_called_once_with("Q?", "s1")
         fake.clear_session.assert_called_once_with("s1")
         fake.set_model.assert_called_once_with("s1", "m")
+
+    def test_injection_flag_survives_validation_failure(self):
+        flagged_invalid = sample_output(
+            citations=[],
+            injection_suspected=True,
+            suspect_passage_ids=["EX-01-v1-01"],
+        )
+        client = FakeClient(chat_response(flagged_invalid))
+        service = self.make_service(
+            client, retrieval_sequence({"status": "found", "passages": [self.p1]})
+        )
+        detail = service.respond("Q?", "s1")
+        self.assertEqual(detail["status"], "insufficient")
+        self.assertEqual(detail["reason"], "injection_blocked")
+        self.assertTrue(detail["injection_suspected"])
+        self.assertEqual(detail["citations"], [])
+        self.assertEqual(len(client.calls), 1)
+        self.assertEqual(service.sessions.turns("s1"), [])
+
+    def test_budget_drops_all_passages_without_llm_call(self):
+        cfg = self.make_config()
+        cfg["retrieval"]["budget"] = 10
+        client = FakeClient()
+        service = ChatbotService(
+            cfg,
+            client=client,
+            retrieve_fn=retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        detail = service.respond("Q?", "s1")
+        self.assertEqual(detail["status"], "insufficient")
+        self.assertEqual(detail["reason"], "no_usable_passage")
+        self.assertEqual(detail["answer"], FIXED_REFUSAL_MESSAGE)
+        self.assertEqual(detail["citations"], [])
+        self.assertEqual(detail["model"], None)
+        self.assertEqual(client.calls, [])
+        turns = service.sessions.turns("s1")
+        self.assertEqual(len(turns), 1)
+        self.assertEqual(turns[0].status, "insufficient")
+
+    def test_session_ttl_exact_boundary_expires(self):
+        clock = FakeClock()
+        below = SessionStore(max_turns=4, max_sessions=100, ttl_minutes=1, clock=clock)
+        below.append("a", Turn("q", "q", "answer", (), None, "", clock()))
+        clock.value = 59
+        self.assertEqual(len(below.turns("a")), 1)
+
+        clock2 = FakeClock()
+        exact = SessionStore(max_turns=4, max_sessions=100, ttl_minutes=1, clock=clock2)
+        exact.append("b", Turn("q", "q", "answer", (), None, "", clock2()))
+        clock2.value = 60
+        self.assertEqual(exact.turns("b"), [])
+
+    def test_clear_during_inflight_waits_then_removes_session(self):
+        started = threading.Event()
+        release = threading.Event()
+        cleared = threading.Event()
+        clear_started = threading.Event()
+
+        class BlockingClient:
+            rewrite_timeout_s = 10
+
+            def chat(self, **kwargs):
+                started.set()
+                release.wait(2)
+                return chat_response(sample_output())
+
+        service = self.make_service(
+            BlockingClient(),
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        answer_thread = threading.Thread(
+            target=lambda: service.answer("Q?", "s1")
+        )
+        answer_thread.start()
+        self.assertTrue(started.wait(2))
+
+        def do_clear():
+            clear_started.set()
+            service.clear_session("s1")
+            cleared.set()
+
+        clear_thread = threading.Thread(target=do_clear)
+        clear_thread.start()
+        self.assertTrue(clear_started.wait(2))
+        time.sleep(0.05)
+        self.assertFalse(cleared.is_set())
+        release.set()
+        answer_thread.join(2)
+        clear_thread.join(2)
+        self.assertTrue(cleared.is_set())
+        self.assertEqual(service.sessions.turns("s1"), [])
+
+    def test_same_session_requests_are_serialized(self):
+        started = threading.Event()
+        release = threading.Event()
+        retrieved = []
+
+        def retrieve(query, budget):
+            retrieved.append(query)
+            if query == "Q1":
+                started.set()
+                release.wait(2)
+            return {"status": "missing", "passages": []}
+
+        client = FakeClient(chat_response({"query": "Q2 rewritten"}, eval_count=2))
+        service = self.make_service(client, retrieve)
+        first = threading.Thread(target=lambda: service.answer("Q1", "s1"))
+        first.start()
+        self.assertTrue(started.wait(2))
+        second = threading.Thread(target=lambda: service.answer("Q2", "s1"))
+        second.start()
+        time.sleep(0.05)
+        self.assertEqual(retrieved, ["Q1"])
+        release.set()
+        first.join(2)
+        second.join(2)
+        self.assertEqual(retrieved, ["Q1", "Q2 rewritten"])
+        self.assertEqual(len(service.sessions.turns("s1")), 2)
 
 
 if __name__ == "__main__":

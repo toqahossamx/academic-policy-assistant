@@ -104,7 +104,7 @@ class SessionStore:
         expired = [
             session_id
             for session_id, entry in self._sessions.items()
-            if now - entry["last_used"] > self.ttl_seconds
+            if now - entry["last_used"] >= self.ttl_seconds
         ]
         for session_id in expired:
             del self._sessions[session_id]
@@ -125,10 +125,8 @@ class SessionStore:
             entry["last_used"] = now
         return entry
 
-    def _get_locked(self, session_id, now, create=False):
+    def _get_locked(self, session_id, now):
         self._prune_expired_locked(now)
-        if create:
-            return self._get_or_create_locked(session_id, now)
         entry = self._sessions.get(session_id)
         if entry is not None:
             entry["last_used"] = now
@@ -189,6 +187,10 @@ class ChatbotService:
         )
         self.retrieval_mode = config["retrieval"]["mode"]
         self.budget = config["retrieval"]["budget"]
+        self._session_locks = [threading.Lock() for _ in range(64)]
+
+    def _lock_for(self, session_id):
+        return self._session_locks[hash(session_id) % len(self._session_locks)]
 
     def _validate_session_id(self, session_id):
         if not isinstance(session_id, str) or not session_id.strip():
@@ -202,13 +204,15 @@ class ChatbotService:
 
     def clear_session(self, session_id):
         self._validate_session_id(session_id)
-        self.sessions.clear(session_id)
+        with self._lock_for(session_id):
+            self.sessions.clear(session_id)
 
     def set_model(self, session_id, model):
         self._validate_session_id(session_id)
         if not isinstance(model, str) or find_model(self.config, model) is None:
             raise UnknownModelError(f"Unknown model: {model}")
-        self.sessions.set_model(session_id, model)
+        with self._lock_for(session_id):
+            self.sessions.set_model(session_id, model)
 
     def answer(self, question, session_id):
         return self.public(self.respond(question, session_id))
@@ -407,6 +411,62 @@ class ChatbotService:
             ),
         )
 
+    def _run_injection_retry(
+        self,
+        *,
+        model,
+        question,
+        prepared,
+        suspects,
+        prior_questions,
+        clarify_question,
+        prompt_variant,
+        usage,
+        timings,
+    ):
+        valid_ids = {passage["passage_id"] for passage in prepared}
+        clean_suspects = []
+        for suspect in suspects:
+            if (
+                isinstance(suspect, str)
+                and suspect in valid_ids
+                and suspect not in clean_suspects
+            ):
+                clean_suspects.append(suspect)
+        if not clean_suspects:
+            return None, "injection_blocked", usage, timings, prepared
+        remaining = [
+            passage
+            for passage in prepared
+            if passage["passage_id"] not in set(clean_suspects)
+        ]
+        if not remaining:
+            return None, "injection_blocked", usage, timings, prepared
+        retry_messages = build_answer_messages(
+            question,
+            remaining,
+            variant=prompt_variant,
+            prior_user_questions=prior_questions,
+            clarifying_question=clarify_question,
+        )
+        start = time.perf_counter()
+        response = self._chat(
+            model,
+            retry_messages,
+            format_schema=OUTPUT_SCHEMA,
+            options=self._generation_options(rewrite=False),
+        )
+        timings["injection_retry_ms"] = round(
+            (time.perf_counter() - start) * 1000, 2
+        )
+        usage = self._usage(response)
+        result, errors = validate_model_output(
+            response["message"]["content"], remaining
+        )
+        if errors or result["injection_suspected"]:
+            return None, "injection_blocked", usage, timings, prepared
+        return result, None, usage, timings, remaining
+
     def _generate_validated(
         self,
         *,
@@ -437,6 +497,20 @@ class ChatbotService:
         result, errors = validate_model_output(content, prepared)
 
         if errors:
+            raw, _ = parse_output(content)
+            if isinstance(raw, dict) and raw.get("injection_suspected") is True:
+                suspects = raw.get("suspect_passage_ids")
+                return self._run_injection_retry(
+                    model=model,
+                    question=question,
+                    prepared=prepared,
+                    suspects=suspects if isinstance(suspects, list) else [],
+                    prior_questions=prior_questions,
+                    clarify_question=clarify_question,
+                    prompt_variant=prompt_variant,
+                    usage=usage,
+                    timings=timings,
+                )
             repair_messages = build_repair_messages(messages, content, errors)
             start = time.perf_counter()
             response = self._chat(
@@ -455,39 +529,17 @@ class ChatbotService:
                 return None, "validation_failed", usage, timings, prepared
 
         if result["injection_suspected"]:
-            suspects = list(result["suspect_passage_ids"])
-            if not suspects:
-                return None, "injection_blocked", usage, timings, prepared
-            remaining = [
-                passage
-                for passage in prepared
-                if passage["passage_id"] not in set(suspects)
-            ]
-            if not remaining:
-                return None, "injection_blocked", usage, timings, prepared
-            retry_messages = build_answer_messages(
-                question,
-                remaining,
-                variant=prompt_variant,
-                prior_user_questions=prior_questions,
-                clarifying_question=clarify_question,
+            return self._run_injection_retry(
+                model=model,
+                question=question,
+                prepared=prepared,
+                suspects=result["suspect_passage_ids"],
+                prior_questions=prior_questions,
+                clarify_question=clarify_question,
+                prompt_variant=prompt_variant,
+                usage=usage,
+                timings=timings,
             )
-            start = time.perf_counter()
-            response = self._chat(
-                model,
-                retry_messages,
-                format_schema=OUTPUT_SCHEMA,
-                options=self._generation_options(rewrite=False),
-            )
-            timings["injection_retry_ms"] = round(
-                (time.perf_counter() - start) * 1000, 2
-            )
-            usage = self._usage(response)
-            content = response["message"]["content"]
-            result, errors = validate_model_output(content, remaining)
-            if errors or result["injection_suspected"]:
-                return None, "injection_blocked", usage, timings, prepared
-            prepared = remaining
 
         return result, None, usage, timings, prepared
 
@@ -496,7 +548,10 @@ class ChatbotService:
             raise ValueError(f"Unknown prompt variant: {prompt_variant}")
         question = self._validate_question(question)
         session_id = self._validate_session_id(session_id)
+        with self._lock_for(session_id):
+            return self._respond_locked(question, session_id, prompt_variant)
 
+    def _respond_locked(self, question, session_id, prompt_variant):
         selected_model = (
             self.sessions.model(session_id) or self.config["default_model"]
         )

@@ -20,6 +20,8 @@ _HTML_RE = re.compile(
     r"<!--.*?-->|</?[A-Za-z][A-Za-z0-9-]*(?:\s[^<>]*)?>",
     re.DOTALL,
 )
+_MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)", re.DOTALL)
+_URL_RE = re.compile(r"(?i)\b(?:https?://|ftp://|www\.)")
 _MARKER_RE = re.compile(r"\[(P\d+)\]")
 _MATERIAL_RE = re.compile(r"[A-Za-z0-9]")
 
@@ -281,6 +283,19 @@ def validate_output_data(data, passages):
     answer = data.get("answer", "").strip()
     missing = [item.strip() for item in data.get("missing", []) if item.strip()]
     clarifying_question = data.get("clarifying_question", "").strip()
+
+    for field_name, text in (
+        ("answer", answer),
+        ("clarifying_question", clarifying_question),
+    ):
+        if text and (
+            _HTML_RE.search(text)
+            or _MARKDOWN_LINK_RE.search(text)
+            or _URL_RE.search(text)
+        ):
+            errors.append(
+                f"{field_name} must not contain HTML, Markdown links/images, or URLs."
+            )
 
     if status in ("answer", "partial"):
         if not citations:
