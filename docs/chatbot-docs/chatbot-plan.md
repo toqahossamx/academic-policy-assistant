@@ -26,7 +26,7 @@ Work follows the Team Handbook ten-day milestones and the repo branch `feature/c
 | `experiments/chatbot/questions.json` | 30 labeled questions + gold facts/IDs |
 | `experiments/chatbot/conversations.json` | 8 scripted multi-turn conversation probes |
 | `results/chatbot/*` | Raw results + summaries + metadata |
-| `test_chatbot.py` | Unit tests (stdlib `unittest` + mocks); mock Ollama/retrieval; no live model required |
+| `tests/test_chatbot.py` | Unit tests (stdlib `unittest` + mocks); mock Ollama/retrieval; no live model required |
 | `app.py` | New tab layout, chat UI, auth wiring, config launch gate, experiments sub-tabs |
 | `README.md` | Setup, Ollama model pull commands, config copy, roles, evaluation commands, limitations |
 | `.gitignore` | Add `chatbot/config.json` (preserve existing user changes such as `my-docs/`) |
@@ -79,7 +79,7 @@ Work follows the Team Handbook ten-day milestones and the repo branch `feature/c
   - [ ] clarifying question context; standalone query rewrite with fallback to original;
   - [ ] `answer`, `clear_session`, `set_model`;
   - [ ] deterministic missing/conflict/insufficient templates; source rendering metadata.
-- [ ] `test_chatbot.py` with mocked Ollama/retrieval covering:
+- [ ] `tests/test_chatbot.py` with mocked Ollama/retrieval covering:
   - [ ] answer/partial/clarify/insufficient/conflict/missing/service error paths;
   - [ ] exact quote pass/fail, repair success/fail, injection drop/retry, unknown passage ID;
   - [ ] model conflict validation vs unsupported flag;
@@ -172,10 +172,10 @@ Work follows the Team Handbook ten-day milestones and the repo branch `feature/c
   - [ ] four `ollama pull` commands and model hardware guidance (9B default on ~12 GB GPU; 4B for weaker/CPU; 2B low-RAM/no-GPU; Gemma trade-off);
   - [ ] first-run wizard flow (auto-launches when config missing; restart after finishing), System Check panel, credential setup/role logins, launch command (`127.0.0.1`, no share);
   - [ ] `answer`/`clear_session`/`retrieve` handoff note and sample mode warning;
-  - [ ] test commands (`test_library.py`, `test_chatbot.py`, `smoke.py`), experiment/eval commands/results location;
+  - [ ] test commands (`test_library.py`, `tests/test_chatbot.py`, `smoke.py`), experiment/eval commands/results location;
   - [ ] limitations: model benchmark not published, NVIDIA-only VRAM auto-detection/manual override, Gemma judge bias, policy scope/effective-date gap, local basic auth only.
 - [ ] Final verification:
-  - [ ] `test_chatbot.py`, `test_library.py`, `smoke.py` pass;
+  - [ ] `tests/test_chatbot.py`, `test_library.py`, `smoke.py` pass;
   - [ ] first-run wizard tested from missing config (detect/specs/recommendation/credentials/Re-check/download/finish/restart), and System Check tested for admin download/default-change and student rejection;
   - [ ] onboarding/detection unit tests cover mocked Windows and Linux profiles and 12,227 MiB card threshold;
   - [ ] login as student: only Ask a policy; login as admin: all tabs; direct student call to admin callback denied;
