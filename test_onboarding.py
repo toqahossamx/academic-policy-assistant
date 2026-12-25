@@ -7,6 +7,8 @@ from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import patch
 
+import gradio as gr
+
 from chatbot.config import EXAMPLE_CONFIG_PATH, load_config
 from chatbot.errors import (
     ConfigError,
@@ -15,8 +17,13 @@ from chatbot.errors import (
     UnknownModelError,
 )
 from chatbot.onboarding import (
+    _stream_download,
     build_config_from_wizard,
+    build_setup_app,
     detect_hardware,
+    download_precheck,
+    format_model_choices,
+    format_profile_summary,
     iter_pull_model,
     model_choices,
     nvidia_smi_path,
@@ -27,6 +34,7 @@ from chatbot.onboarding import (
     recommend_model,
     run_nvidia_smi,
     save_default_model,
+    system_check_view,
     write_config_file,
 )
 
@@ -387,6 +395,87 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
                 binary="/bin/ollama",
                 popen=raise_popen,
             )
+
+    def test_summary_precheck_and_choices_text(self):
+        profile_state = profile(vram=11.94, disk=5.0)
+        status = {
+            "binary_path": "/bin/ollama",
+            "binary_found": True,
+            "server_running": True,
+            "installed_models": ["qwen3.5:4b"],
+            "error": None,
+        }
+        rec = recommend_model(profile_state, self.config)
+        summary = format_profile_summary(profile_state, self.config, status, rec)
+        self.assertIn("Detected machine", summary)
+        self.assertIn("Test GPU", summary)
+        self.assertIn("Ollama", summary)
+        self.assertIn("qwen3.5:4b", summary)
+        self.assertIn("Recommended model", summary)
+        self.assertIn("Warning", summary)
+        choices = model_choices(profile_state, self.config, ["qwen3.5:4b"])
+        options = format_model_choices(choices)
+        self.assertEqual(len(options), 4)
+        self.assertTrue(any("installed" in label for label, _ in options))
+        self.assertTrue(any("low disk" in label for label, _ in options))
+
+        self.assertIsNone(download_precheck("qwen3.5:4b", profile(vram=11.94, disk=50), self.config, status))
+        low_disk = download_precheck(
+            "qwen3.5:4b", profile(vram=11.94, disk=1), self.config, status
+        )
+        self.assertIn("Not enough free disk", low_disk)
+        no_server = download_precheck(
+            "qwen3.5:4b",
+            profile(vram=11.94, disk=50),
+            self.config,
+            {**status, "server_running": False, "error": "down"},
+        )
+        self.assertIn("Re-check", no_server)
+        self.assertIn("down", no_server)
+        with self.assertRaises(UnknownModelError):
+            download_precheck("nope", profile(), self.config, status)
+
+    def test_stream_download_and_gradio_builders(self):
+        status = {
+            "binary_path": "/bin/ollama",
+            "binary_found": True,
+            "server_running": True,
+            "installed_models": [],
+            "error": None,
+        }
+        profile_state = profile(vram=11.94, disk=50)
+        with patch(
+            "chatbot.onboarding.iter_pull_model",
+            return_value=iter(["line one", "line two"]),
+        ) as pull:
+            lines = list(
+                _stream_download("qwen3.5:4b", profile_state, self.config, status)
+            )
+        self.assertIn("Starting download", lines[0])
+        self.assertEqual(lines[1:3], ["line one", "line two"])
+        self.assertIn("Download finished", lines[-1])
+        pull.assert_called_once()
+
+        blocked = list(
+            _stream_download(
+                "qwen3.5:4b",
+                profile_state,
+                self.config,
+                {**status, "server_running": False},
+            )
+        )
+        self.assertEqual(len(blocked), 1)
+        self.assertIn("Ollama", blocked[0])
+
+        with (
+            patch("chatbot.onboarding.detect_hardware", return_value=profile_state),
+            patch("chatbot.onboarding.ollama_status", return_value=status),
+        ):
+            setup = build_setup_app(config=self.config)
+            self.assertIsInstance(setup, gr.Blocks)
+            with gr.Blocks():
+                system = system_check_view(guard=lambda request: None)
+            self.assertEqual(len(system), 6)
 
 
 if __name__ == "__main__":
