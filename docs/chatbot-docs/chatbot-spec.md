@@ -214,10 +214,10 @@ retrieve(standalone_query, budget=6000)
 ### Citation display
 
 - Answer text uses sentence markers `[P1]`, `[P2]`, ...
-- Each assistant message includes a numbered source list:
-  `1. <title> — <policy_id> · v<version> · passage <passage_id>`
+- Each assistant message includes its sources as a highlighted quote block:
+  `[P1] <title>, version <version> (passage <passage_id>)`
 - `citations` API field holds only the ordered deduplicated passage IDs.
-- Footer: `Model: <label> · status: <status>` (or model omitted/dash for deterministic no-LLM replies).
+- Footer: `Answered by <label>` (omitted for deterministic no-LLM replies).
 - Escape/sanitize all admin-authored metadata and answer text before Markdown rendering; no raw HTML/links/images from model/policy text.
 
 ---
@@ -309,10 +309,10 @@ Top-level tabs:
 
 - Header shows the signed-in profile badge (role + username) and a **Logout** button that redirects to Gradio's `/logout` route.
 - `gr.Chatbot` transcript with default Gradio HTML sanitization.
-- Question `gr.Textbox` + **Send** button.
+- Question `gr.Textbox` with a built-in send button; Enter sends and Shift+Enter adds a line. An empty chat shows clickable example questions.
 - **Clear chat** button: clears transcript, calls `clear_session(old_id)`, rotates `session_id`, clears retry/pending state.
 - Model dropdown: three configured models; default from config; each send or retry calls `set_model(session_id, model)`; can switch mid-session.
-- **Show progress** checkbox (default off) + separate status line above input: updates stages (`Understanding your question…` or `Resolving follow-up…`, `Searching current policies…`, `Drafting answer…`, `Checking quotes and sources…`) while final reply waits for validation; status line clears on completion.
+- **Show progress** checkbox (default on) + separate status line above input: updates stages (`Understanding your question…` or `Resolving follow-up…`, `Searching current policies…`, `Drafting answer…`, `Checking quotes and sources…`) while final reply waits for validation; status line clears on completion.
 - **Retry** button for service failures: resends failed question without duplicating user bubble using currently selected model; failed turn absent from server memory.
 - Non-streaming final assistant message: answer text + numbered source list + footer.
 - Empty input validation; friendly error for config/model/service/runtime failures; no tracebacks shown.

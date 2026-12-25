@@ -84,6 +84,23 @@ class TestAppHelpers(unittest.TestCase):
             with self.assertRaises(gr.Error):
                 app.require_admin(bad, "admin")
 
+    def test_policy_list_loads_before_the_search_box_has_a_value(self):
+        library = MagicMock()
+        library.policies.return_value = [
+            {
+                "policy_id": "P-1",
+                "title": "Exam absence",
+                "category": "Exams",
+                "version": 1,
+                "text": "Report it.",
+                "active": 1,
+                "created": "2026-12-26",
+            }
+        ]
+        with patch("app.library", return_value=library), gr.Blocks():
+            load, _, _ = app.admin_view("admin")
+        self.assertEqual(load(None, request("admin"))[0], "## Policies (1)")
+
     def test_build_returns_blocks(self):
         with patch("chatbot.chat_view.get_service", return_value=MagicMock()):
             built = app.build(example_config())

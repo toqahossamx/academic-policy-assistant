@@ -10,7 +10,7 @@ from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_credential
 from chatbot.errors import ConfigError
 from chatbot.experiment_view import generation_experiment_view
 from chatbot.onboarding import build_setup_app, system_check_view
-from chatbot.ui_style import CSS
+from chatbot.ui_style import CSS, THEME
 from knowledge.api import library, candidates
 from knowledge.index import METHODS, MODELS, STORES, split
 from knowledge.benchmark import compare
@@ -156,7 +156,7 @@ def admin_view(admin_username=None):
         rows = [
             p
             for p in all_rows
-            if term.strip().lower()
+            if (term or "").strip().lower()
             in " ".join(p[k] for k in ("title", "category", "policy_id")).lower()
         ]
         options = [
@@ -510,12 +510,10 @@ def build(config=None):
     def require_admin_for_app(request: gr.Request = None):
         require_admin(request, admin_username)
 
-    with gr.Blocks(
-        title="Policy Desk", theme=gr.themes.Soft(primary_hue="teal"), css=CSS
-    ) as app:
+    with gr.Blocks(title="Policy Desk", theme=THEME, css=CSS) as app:
         with gr.Row(elem_id="topbar"):
             gr.HTML(
-                '<div id="brand"><b>PD</b><div><small>Academic Policy Office</small><h1>Policy Desk</h1></div></div>',
+                '<div id="brand"><b>PD</b><h1>Policy Desk</h1></div>',
                 container=False,
                 padding=False,
             )
@@ -526,7 +524,7 @@ def build(config=None):
                     container=False,
                     padding=False,
                 )
-                logout = gr.Button("Logout", size="sm", elem_id="logout-btn")
+                logout = gr.Button("Log out", size="sm")
         logout.click(
             None,
             js="() => { window.location.href = '/logout'; }",

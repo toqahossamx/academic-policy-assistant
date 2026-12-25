@@ -48,9 +48,9 @@ class TestChatViewHelpers(unittest.TestCase):
         }
         text = render_reply(detail, self.config)
         self.assertIn("Rule one [P2]. Rule two [P1].", text)
-        self.assertIn("[P2] Exam clash — EX-02 · v1 · passage EX-02-v1-01", text)
-        self.assertIn("[P1] Exam absence — EX-01 · v2 · passage EX-01-v2-01", text)
-        self.assertIn("Model: Qwen3.5 9B (Default) · status: answer", text)
+        self.assertIn("> [P2] **Exam clash**, version 1 (passage EX-02-v1-01)", text)
+        self.assertIn("> [P1] **Exam absence**, version 2 (passage EX-01-v2-01)", text)
+        self.assertIn("*Answered by Qwen3.5 9B*", text)
         self.assertNotIn("<script", text)
 
         partial = dict(
@@ -71,8 +71,7 @@ class TestChatViewHelpers(unittest.TestCase):
             "missing": [],
         }
         text = render_reply(missing, self.config)
-        self.assertIn("Model: — · status: insufficient", text)
-        self.assertNotIn("Sources", text)
+        self.assertEqual(text, "No rule.")
 
     def test_render_escapes_source_metadata(self):
         detail = {
@@ -82,12 +81,12 @@ class TestChatViewHelpers(unittest.TestCase):
             "sources": [
                 {
                     "title": "[bad](https://evil.example)",
-                    "policy_id": "P<1>",
+                    "policy_id": "P1",
                     "version": 1,
-                    "passage_id": "P1",
+                    "passage_id": "P<1>",
                 }
             ],
-            "passage_labels": {"P1": "P1"},
+            "passage_labels": {"P1": "P<1>"},
             "model": "qwen3.5:4b",
             "missing": [],
         }
@@ -151,7 +150,6 @@ class TestChatViewHelpers(unittest.TestCase):
             {
                 "chatbot",
                 "message",
-                "send",
                 "retry",
                 "clear",
                 "model",
@@ -160,12 +158,16 @@ class TestChatViewHelpers(unittest.TestCase):
                 "session_id",
                 "pending",
                 "on_submit",
+                "on_example",
                 "on_retry",
                 "on_clear",
             },
         )
         self.assertIsInstance(components["chatbot"], gr.Chatbot)
         self.assertIsInstance(components["model"], gr.Dropdown)
+        # Gradio sends on Enter only when the box starts at one line.
+        self.assertEqual(components["message"].lines, 1)
+        self.assertTrue(components["message"].submit_btn)
 
     def test_callbacks_submit_retry_clear_and_model(self):
         detail = {
@@ -217,10 +219,17 @@ class TestChatViewHelpers(unittest.TestCase):
         self.assertEqual(final_history[0]["role"], "user")
         self.assertEqual(final_history[1]["role"], "assistant")
         self.assertIn("Report within 3 days [P1].", final_history[1]["content"])
-        self.assertIn("[P1] Exam absence", final_history[1]["content"])
+        self.assertIn("[P1] **Exam absence**", final_history[1]["content"])
         self.assertEqual(submitted[-1][1], "")
         self.assertEqual(submitted[-1][3], "")
         self.assertFalse(submitted[-1][4].get("visible", True))
+
+        event = type("Event", (), {"value": {"text": "Can I drop a course?"}})()
+        example = list(
+            components["on_example"](event, [], "sid-1", "qwen3.5:9b-q4_K_M", False)
+        )
+        self.assertEqual(example[-1][0][0]["content"], "Can I drop a course?")
+        self.assertEqual(len(example[-1][0]), 2)
 
         retry_events = list(
             components["on_retry"](

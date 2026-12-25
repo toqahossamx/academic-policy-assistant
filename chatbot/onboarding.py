@@ -29,7 +29,7 @@ from .errors import (
     UnknownModelError,
 )
 from .ollama import OllamaClient
-from .ui_style import CSS
+from .ui_style import CSS, THEME
 
 GIB = 1024 ** 3
 MODEL_9B = "qwen3.5:9b-q4_K_M"
@@ -538,11 +538,11 @@ def build_setup_app(config=None, path=None):
     )
     with gr.Blocks(
         title="Policy Desk Setup",
-        theme=gr.themes.Soft(primary_hue="teal"),
+        theme=THEME,
         css=CSS,
     ) as app:
         gr.HTML(
-            '<div id="brand" style="margin-bottom:18px"><b>PD</b><div><small>Academic Policy Office</small><h1>Policy Desk setup</h1></div></div>',
+            '<div id="brand"><b>PD</b><h1>Policy Desk setup</h1></div>',
             container=False,
             padding=False,
         )

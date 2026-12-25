@@ -11,6 +11,12 @@ from .errors import ModelNotInstalled, ServiceUnavailable
 from .service import get_service
 
 LOGGER = logging.getLogger(__name__)
+EXAMPLE_QUESTIONS = (
+    "I was sick and missed my exam. What now?",
+    "Can I still drop a course?",
+    "How do I appeal a grade?",
+    "What happens if I pay tuition late?",
+)
 
 
 def model_options(config):
@@ -45,14 +51,13 @@ def render_reply(detail, config):
             label = inverse_labels.get(source["passage_id"])
             prefix = f"[{label}] " if label else f"{index}. "
             source_lines.append(
-                f"{prefix}{_escape_md(source['title'])} — "
-                f"{_escape_md(source['policy_id'])} · v{source['version']} · "
-                f"passage {_escape_md(source['passage_id'])}"
+                f"> {prefix}**{_escape_md(source['title'])}**, version {source['version']} "
+                f"(passage {_escape_md(source['passage_id'])})"
             )
-        lines.append("**Sources**\n" + "\n".join(source_lines))
+        lines.append("\n>\n".join(source_lines))
     model = detail.get("model")
-    model_label = labels.get(model, model) if model else "—"
-    lines.append(f"Model: {model_label} · status: {detail.get('status', '?')}")
+    if model:
+        lines.append(f"*Answered by {labels.get(model, model).removesuffix(' (Default)')}*")
     return "\n\n".join(line for line in lines if line)
 
 
@@ -109,46 +114,51 @@ def chat_view(config, service=None):
     def resolve_service():
         return service if service is not None else get_service()
 
-    with gr.Column(elem_id="chat-view", elem_classes="card"):
-        gr.Markdown(
-            "## Ask about a policy\nAnswers use only current saved policy passages and cite their sources."
-            + (
-                "\n\n*Temporary search: relevance and conflict checks are not connected yet.*"
-                if config["retrieval"]["mode"] == "sample"
-                else ""
+    with gr.Column(elem_id="chat-view"):
+        if config["retrieval"]["mode"] == "sample":
+            gr.Markdown(
+                "*Temporary search: relevance and conflict checks are not connected yet.*",
+                elem_id="chat-note",
             )
-        )
         chatbot = gr.Chatbot(
             type="messages",
             show_label=False,
-            height=320,
-            placeholder="Ask about a deadline, exception, or policy…",
+            height="calc(100dvh - 300px)",
+            min_height=260,
+            layout="bubble",
+            placeholder="## Ask about a policy\nEvery answer comes from a current policy and shows you which one.",
+            examples=[{"text": question} for question in EXAMPLE_QUESTIONS],
             sanitize_html=True,
             allow_tags=False,
             show_copy_button=True,
             elem_id="policy-chat",
         )
-        with gr.Row():
+        status_line = gr.Markdown("", elem_id="chat-status")
+        # One line, so Enter sends and Shift+Enter adds a new line.
+        message = gr.Textbox(
+            show_label=False,
+            label="Question",
+            placeholder="Ask in your own words",
+            lines=1,
+            max_lines=6,
+            submit_btn=True,
+            autofocus=True,
+            elem_id="question",
+        )
+        with gr.Row(elem_id="chat-tools"):
+            retry = gr.Button("Retry", variant="primary", size="sm", visible=False)
+            clear = gr.Button("Clear chat", size="sm")
             model = gr.Dropdown(
                 choices=model_options(config),
                 value=config["default_model"],
                 label="Model",
+                container=False,
                 interactive=True,
-                scale=3,
+                elem_id="chat-model",
             )
             show_progress = gr.Checkbox(
-                value=False, label="Show progress", scale=1
+                value=True, label="Show progress", container=False
             )
-        status_line = gr.Markdown("")
-        message = gr.Textbox(
-            label="Question",
-            placeholder="e.g. When should I report a missed exam?",
-            lines=2,
-        )
-        with gr.Row():
-            send = gr.Button("Send", variant="primary")
-            retry = gr.Button("Retry", visible=False)
-            clear = gr.Button("Clear chat")
     session_id = gr.State(value="")
     pending = gr.State(value="")
 
@@ -199,6 +209,13 @@ def chat_view(config, service=None):
             ]
             yield history, "", "", question, gr.update(visible=True), sid
 
+    def submit_example(
+        event: gr.SelectData, history, sid, selected_model, progress_on, request: gr.Request = None
+    ):
+        yield from submit(
+            event.value["text"], history, sid, selected_model, progress_on, request
+        )
+
     def retry_failed(pending_question, history, sid, selected_model, progress_on, request: gr.Request = None):
         question = (pending_question or "").strip()
         sid = resolve_session_id(sid, request)
@@ -248,10 +265,15 @@ def chat_view(config, service=None):
         return [], "", "", "", new_id, gr.update(visible=False)
 
     submit_outputs = [chatbot, message, status_line, pending, retry, session_id]
-    gr.on(
-        [send.click, message.submit],
+    message.submit(
         submit,
         inputs=[message, chatbot, session_id, model, show_progress],
+        outputs=submit_outputs,
+        show_progress="hidden",
+    )
+    chatbot.example_select(
+        submit_example,
+        inputs=[chatbot, session_id, model, show_progress],
         outputs=submit_outputs,
         show_progress="hidden",
     )
@@ -270,7 +292,6 @@ def chat_view(config, service=None):
     return {
         "chatbot": chatbot,
         "message": message,
-        "send": send,
         "retry": retry,
         "clear": clear,
         "model": model,
@@ -279,6 +300,7 @@ def chat_view(config, service=None):
         "session_id": session_id,
         "pending": pending,
         "on_submit": submit,
+        "on_example": submit_example,
         "on_retry": retry_failed,
         "on_clear": clear_chat,
     }
