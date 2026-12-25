@@ -649,24 +649,36 @@ def build_setup_app(config=None, path=None):
     return app
 
 
-def _load_system_config(path=None):
-    return load_config(path)
+def _load_system_config(path=None, fallback=None):
+    try:
+        return load_config(path)
+    except ConfigError:
+        if fallback is not None:
+            return fallback
+        raise
 
 
-def system_check_view(path=None, guard=None):
+def system_check_view(path=None, guard=None, config=None):
     """Staff-only System Check panel. `guard(request)` must enforce admin access."""
 
     def require(request):
         if guard is not None:
             guard(request)
 
+    initial_config = _load_system_config(path, fallback=config)
+    initial_options = [
+        (entry["label"], entry["tag"]) for entry in initial_config["models"]
+    ]
     with gr.Column(elem_classes="card"):
         gr.Markdown(
             "## System check\nDetected hardware, Ollama status and local model downloads."
         )
         summary = gr.Markdown("Click **Re-check** to inspect this machine.")
         model = gr.Dropdown(
-            choices=[], value=None, label="Model", interactive=True
+            choices=initial_options,
+            value=initial_config["default_model"],
+            label="Model",
+            interactive=True,
         )
         with gr.Row():
             recheck = gr.Button("Re-check", variant="primary")
@@ -678,9 +690,9 @@ def system_check_view(path=None, guard=None):
 
         def refresh(request: gr.Request = None, selected=None):
             require(request)
-            config = _load_system_config(path)
+            config_now = _load_system_config(path, fallback=config)
             profile, status, recommendation, choices, summary_text, model_update = (
-                _refresh_setup_state(config, selected=selected)
+                _refresh_setup_state(config_now, selected=selected)
             )
             message = ""
             if not status.get("binary_found") or not status.get("server_running"):
@@ -697,10 +709,10 @@ def system_check_view(path=None, guard=None):
 
         def download_selected(request: gr.Request = None, selected=None):
             require(request)
-            config = _load_system_config(path)
+            config_now = _load_system_config(path, fallback=config)
             profile = detect_hardware()
-            status = ollama_status(config)
-            yield from _stream_download(selected, profile, config, status)
+            status = ollama_status(config_now)
+            yield from _stream_download(selected, profile, config_now, status)
 
         download.click(
             download_selected,
@@ -712,8 +724,8 @@ def system_check_view(path=None, guard=None):
             require(request)
             if not selected:
                 return "Select a model first."
-            config = _load_system_config(path)
-            status = ollama_status(config)
+            config_now = _load_system_config(path, fallback=config)
+            status = ollama_status(config_now)
             if selected not in (status.get("installed_models") or []):
                 raise gr.Error(
                     f"Model {selected} is not installed. Download it first."

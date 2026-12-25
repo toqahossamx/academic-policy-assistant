@@ -1,0 +1,110 @@
+import json
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import MagicMock, patch
+
+import gradio as gr
+
+import app
+from chatbot.config import EXAMPLE_CONFIG_PATH, load_config
+from chatbot.errors import ConfigError
+
+
+def example_config():
+    return load_config(EXAMPLE_CONFIG_PATH)
+
+
+def request(username):
+    return type("Req", (), {"username": username})()
+
+
+class TestAppHelpers(unittest.TestCase):
+    def test_runtime_config_requires_valid_credentials(self):
+        with self.assertRaises(ConfigError):
+            app.runtime_config(EXAMPLE_CONFIG_PATH)
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing.json"
+            with self.assertRaises(ConfigError):
+                app.runtime_config(missing)
+            config = example_config()
+            config["auth"]["student"]["password"] = "student-secret"
+            config["auth"]["admin"]["password"] = "admin-secret"
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            loaded = app.runtime_config(path)
+            self.assertEqual(loaded["default_model"], "qwen3.5:9b-q4_K_M")
+
+    def test_load_layout_config_falls_back_to_example(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = Path(folder) / "missing.json"
+            config = app.load_layout_config(missing)
+            self.assertEqual(config["default_model"], "qwen3.5:9b-q4_K_M")
+
+    def test_auth_entries(self):
+        config = example_config()
+        config["auth"]["student"]["password"] = "sp"
+        config["auth"]["admin"]["password"] = "ap"
+        self.assertEqual(
+            app.auth_entries(config),
+            [("student", "sp"), ("admin", "ap")],
+        )
+
+    def test_role_flags_and_admin_guard(self):
+        config = example_config()
+        self.assertEqual(
+            app.role_flags(config, request("student")), (True, False, False, False)
+        )
+        self.assertEqual(
+            app.role_flags(config, request("admin")), (True, True, True, True)
+        )
+        self.assertEqual(
+            app.role_flags(config, request("other")), (False, False, False, False)
+        )
+        self.assertEqual(
+            app.role_flags(config, None), (False, False, False, False)
+        )
+        self.assertTrue(app.is_admin_request(request("admin"), "admin"))
+        self.assertFalse(app.is_admin_request(request("student"), "admin"))
+        self.assertFalse(app.is_admin_request(None, "admin"))
+        app.require_admin(request("admin"), "admin")
+        for bad in (request("student"), request("other"), None):
+            with self.assertRaises(gr.Error):
+                app.require_admin(bad, "admin")
+
+    def test_build_returns_blocks(self):
+        with patch("chatbot.chat_view.get_service", return_value=MagicMock()):
+            built = app.build(example_config())
+        self.assertIsInstance(built, gr.Blocks)
+
+    def test_main_routes_to_setup_when_config_missing_or_incomplete(self):
+        setup_app = MagicMock()
+        with (
+            patch("app.runtime_config", side_effect=ConfigError("missing")),
+            patch("app.build_setup_app", return_value=setup_app),
+        ):
+            app.main()
+        setup_app.launch.assert_called_once_with(
+            server_name="127.0.0.1", share=False, show_error=False
+        )
+
+    def test_main_launches_authenticated_app_with_valid_config(self):
+        config = example_config()
+        config["auth"]["student"]["password"] = "sp"
+        config["auth"]["admin"]["password"] = "ap"
+        built = MagicMock()
+        with (
+            patch("app.runtime_config", return_value=config),
+            patch("app.build", return_value=built),
+        ):
+            app.main()
+        built.launch.assert_called_once_with(
+            server_name="127.0.0.1",
+            share=False,
+            show_error=False,
+            auth=[("student", "sp"), ("admin", "ap")],
+        )
+
+
+if __name__ == "__main__":
+    unittest.main()

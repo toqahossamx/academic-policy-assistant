@@ -474,7 +474,7 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
             setup = build_setup_app(config=self.config)
             self.assertIsInstance(setup, gr.Blocks)
             with gr.Blocks():
-                system = system_check_view(guard=lambda request: None)
+                system = system_check_view(guard=lambda request: None, config=self.config)
             self.assertEqual(len(system), 6)
 
 

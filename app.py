@@ -4,9 +4,15 @@ import os
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 import gradio as gr
+from chatbot.chat_view import chat_view
+from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_credentials
+from chatbot.errors import ConfigError
+from chatbot.experiment_view import generation_experiment_view
+from chatbot.onboarding import build_setup_app, system_check_view
 from knowledge.api import library, candidates
 from knowledge.index import METHODS, MODELS, STORES, split
 from knowledge.benchmark import compare
+from retrieval.experiment_view import retrieval_experiment_view
 
 CSS = """
 .gradio-container {max-width:1140px!important;margin:auto!important;padding:24px!important}
@@ -27,9 +33,61 @@ footer {display:none!important}
 """
 
 
-def admin_view():
+def load_layout_config(path=None):
+    try:
+        return load_config(path)
+    except ConfigError:
+        return load_config(EXAMPLE_CONFIG_PATH)
+
+
+def runtime_config(path=None):
+    config = load_config(path)
+    validate_credentials(config)
+    return config
+
+
+def auth_entries(config):
+    return [
+        (
+            config["auth"]["student"]["username"],
+            config["auth"]["student"]["password"],
+        ),
+        (
+            config["auth"]["admin"]["username"],
+            config["auth"]["admin"]["password"],
+        ),
+    ]
+
+
+def _username(request):
+    return getattr(request, "username", None) if request is not None else None
+
+
+def is_admin_request(request, admin_username):
+    return bool(admin_username) and _username(request) == admin_username
+
+
+def require_admin(request, admin_username):
+    if not is_admin_request(request, admin_username):
+        raise gr.Error("Admin access required.")
+
+
+def role_flags(config, request):
+    username = _username(request)
+    student_user = config["auth"]["student"]["username"]
+    admin_user = config["auth"]["admin"]["username"]
+    is_student = username == student_user
+    is_admin = username == admin_user
+    return (is_student or is_admin, is_admin, is_admin, is_admin)
+
+
+def admin_view(admin_username=None):
     lib = library()
     key = gr.State((None, None))
+
+    def toggle_confirm(checked, request: gr.Request = None):
+        require_admin(request, admin_username)
+        return gr.update(interactive=checked)
     with gr.Row(equal_height=False):
         with gr.Column(scale=4, min_width=300, elem_classes="card"):
             count = gr.Markdown("## Policies")
@@ -82,14 +140,15 @@ def admin_view():
                 delete = gr.Button(
                     "Delete this policy", variant="stop", interactive=False
                 )
-                confirm.change(lambda x: gr.update(interactive=x), confirm, delete)
+                confirm.change(toggle_confirm, confirm, delete)
     with gr.Accordion("View previous versions", open=False):
         history = gr.Dataframe(
             headers=["Saved (UTC)", "Title", "Version", "State", "Policy text"],
             interactive=False,
         )
 
-    def listing(term, selected):
+    def listing(term, selected, request: gr.Request = None):
+        require_admin(request, admin_username)
         all_rows = lib.policies()
         rows = [
             p
@@ -121,7 +180,8 @@ def admin_view():
             ),
         )
 
-    def editor(pid=None):
+    def editor(pid=None, request: gr.Request = None):
+        require_admin(request, admin_username)
         p = next((p for p in lib.policies() if p["policy_id"] == pid), {})
         if pid and not p:
             raise gr.Error("This policy was removed. Refresh the page.")
@@ -146,7 +206,23 @@ def admin_view():
     choice.input(editor, choice, form)
     outputs = sidebar + form + [history]
 
-    def reset(term):
+    def reset(term, request: gr.Request = None):
+        if not is_admin_request(request, admin_username):
+            return (
+                "## Policies (0)",
+                "Admin access required.",
+                gr.update(choices=[], value=None),
+                (None, None),
+                "",
+                None,
+                "",
+                False,
+                gr.update(visible=False),
+                "## Add a policy",
+                gr.update(value="Save policy"),
+                "Admin access required.",
+                [],
+            )
         revisions = [
             [
                 p["created"],
@@ -157,11 +233,12 @@ def admin_view():
             ]
             for p in lib.policies(True)
         ]
-        return (*listing(term, (None, None)), *editor(), revisions)
+        return (*listing(term, (None, None), request), *editor(request=request), revisions)
 
     new.click(reset, query, outputs)
 
-    def change(state, t, c, b, checked, remove):
+    def change(state, t, c, b, checked, remove, request: gr.Request = None):
+        require_admin(request, admin_username)
         if remove and not checked:
             raise gr.Error("Confirm removal first.")
         try:
@@ -172,7 +249,7 @@ def admin_view():
             raise gr.Error(
                 "Could not update the library. Check the server and retry."
             ) from exc
-        data = list(reset(""))
+        data = list(reset("", request=request))
         data[-2] = (
             "Policy removed."
             if remove
@@ -188,7 +265,7 @@ def admin_view():
     return reset, query, outputs
 
 
-def search_view():
+def search_view(admin_username=None):
     with gr.Column(elem_classes="card"):
         gr.Markdown(
             "## Test a student question\nSee which saved rules match your question. This preview shows the original passages."
@@ -199,7 +276,8 @@ def search_view():
         button = gr.Button("Find matching policies", variant="primary")
         matches = gr.Textbox(label="Matching passages", interactive=False, lines=6)
 
-        def search(question):
+        def search(question, request: gr.Request = None):
+            require_admin(request, admin_username)
             if not question.strip():
                 return "Enter a question first."
             return (
@@ -213,7 +291,7 @@ def search_view():
         gr.on([button.click, q.submit], search, q, matches)
 
 
-def indexing_experiment_view():
+def indexing_experiment_view(admin_username=None):
     with gr.Column(elem_classes="card"):
         gr.Markdown(
             "## Compare search methods\nThese tests use 50 sample policies and 100 questions. Your saved policies stay unchanged."
@@ -268,14 +346,19 @@ def indexing_experiment_view():
             )
             preview = gr.Textbox(label="Passages", interactive=False)
 
-            def show(*args):
-                return "\n\n".join(f"{i}. {s}" for i, s in enumerate(split(*args), 1))
+            def show(sample, method, model, size, overlap, request: gr.Request = None):
+                require_admin(request, admin_username)
+                return "\n\n".join(
+                    f"{i}. {s}"
+                    for i, s in enumerate(split(sample, method, model, size, overlap), 1)
+                )
 
             gr.Button("Preview split").click(
                 show, [sample, method, model, size, overlap], preview
             )
 
-        def settings(test, split_method):
+        def settings(test, split_method, request: gr.Request = None):
+            require_admin(request, admin_username)
             descriptions = {
                 "Chunking": "All five splitting methods will use the same model and database.",
                 "Models": "All three embedding models will use the same split and database.",
@@ -310,7 +393,8 @@ def indexing_experiment_view():
         inputs = [mode, method, model, store, size, overlap]
         outputs = [summary, results, export]
 
-        def clear_results():
+        def clear_results(request: gr.Request = None):
+            require_admin(request, admin_username)
             return (
                 "Run a test for these settings.",
                 "",
@@ -325,7 +409,9 @@ def indexing_experiment_view():
             tokens,
             repeated,
             progress=gr.Progress(),
+            request: gr.Request = None,
         ):
+            require_admin(request, admin_username)
             from html import escape
 
             titles = {
@@ -414,23 +500,64 @@ def indexing_experiment_view():
         )
 
 
-def build():
+def build(config=None):
+    config = config if config is not None else load_layout_config()
+    admin_username = config["auth"]["admin"]["username"]
+
+    def require_admin_for_app(request: gr.Request = None):
+        require_admin(request, admin_username)
+
     with gr.Blocks(
         title="Policy Desk", theme=gr.themes.Soft(primary_hue="teal"), css=CSS
     ) as app:
         gr.HTML(
             '<div id="brand"><b>PD</b><div><small>ACADEMIC AFFAIRS</small><h1>Policy Desk</h1></div></div>'
         )
-        with gr.Tab("Policies"):
-            init, term, outputs = admin_view()
+        with gr.Tab("Ask a policy", visible=False) as chat_tab:
+            chat_view(config)
+        with gr.Tab("Policies", visible=False) as policies_tab:
+            init, term, outputs = admin_view(admin_username)
             app.load(init, term, outputs)
-        with gr.Tab("Test search"):
-            search_view()
-        with gr.Tab("Experiments"):
-            indexing_experiment_view()
-        # Attach retrieval and generation tabs when the team modules are ready.
+        with gr.Tab("Test search", visible=False) as search_tab:
+            search_view(admin_username)
+        with gr.Tab("Experiments", visible=False) as experiments_tab:
+            with gr.Tabs():
+                with gr.Tab("Indexing"):
+                    indexing_experiment_view(admin_username)
+                with gr.Tab("Retrieval"):
+                    retrieval_experiment_view()
+                with gr.Tab("Generation"):
+                    generation_experiment_view()
+                with gr.Tab("System check"):
+                    system_check_view(guard=require_admin_for_app, config=config)
+
+        def role_update(request: gr.Request = None):
+            flags = role_flags(config, request)
+            return tuple(gr.update(visible=flag) for flag in flags)
+
+        app.load(
+            role_update,
+            inputs=None,
+            outputs=[chat_tab, policies_tab, search_tab, experiments_tab],
+        )
     return app
 
 
+def main():
+    try:
+        config = runtime_config()
+    except ConfigError:
+        build_setup_app().launch(
+            server_name="127.0.0.1", share=False, show_error=False
+        )
+        return
+    build(config).launch(
+        server_name="127.0.0.1",
+        share=False,
+        show_error=False,
+        auth=auth_entries(config),
+    )
+
+
 if __name__ == "__main__":
-    build().launch(server_name="127.0.0.1", share=False)
+    main()

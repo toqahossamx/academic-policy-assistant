@@ -142,8 +142,14 @@ def chat_view(config, service=None):
             send = gr.Button("Send", variant="primary")
             retry = gr.Button("Retry", visible=False)
             clear = gr.Button("Clear chat")
-    session_id = gr.State(value=lambda: uuid.uuid4().hex)
+    session_id = gr.State(value="")
     pending = gr.State(value="")
+
+    def resolve_session_id(sid, request=None):
+        if isinstance(sid, str) and sid.strip():
+            return sid
+        base = getattr(request, "session_hash", "") if request is not None else ""
+        return (base + "-" if base else "") + uuid.uuid4().hex
 
     def log_error(exc):
         LOGGER.error(
@@ -151,91 +157,97 @@ def chat_view(config, service=None):
             exc_info=(type(exc), exc, exc.__traceback__),
         )
 
-    def submit(question, history, sid, selected_model, progress_on):
+    def submit(question, history, sid, selected_model, progress_on, request: gr.Request = None):
         question = (question or "").strip()
+        sid = resolve_session_id(sid, request)
         if not question:
             gr.Warning("Enter a question first.")
-            yield history, question, "", "", gr.update()
+            yield history, question, "", "", gr.update(), sid
             return
         history = list(history or [])
         history.append({"role": "user", "content": question})
-        yield history, "", "", "", gr.update(visible=False)
+        yield history, "", "", "", gr.update(visible=False), sid
         try:
             svc = resolve_service()
             for kind, payload in _event_stream(svc, question, sid, progress_on):
                 if kind == "status":
-                    yield history, "", f"*{payload}…*", "", gr.update(visible=False)
+                    yield history, "", f"*{payload}…*", "", gr.update(visible=False), sid
                 elif kind == "result":
                     history = history + [
                         {"role": "assistant", "content": render_reply(payload, config)}
                     ]
-                    yield history, "", "", "", gr.update(visible=False)
+                    yield history, "", "", "", gr.update(visible=False), sid
                 else:
                     log_error(payload)
                     error_text = friendly_error(payload)
                     history = history + [
                         {"role": "assistant", "content": error_text}
                     ]
-                    yield history, "", "", question, gr.update(visible=True)
+                    yield history, "", "", question, gr.update(visible=True), sid
         except Exception as exc:
             log_error(exc)
             history = history + [
                 {"role": "assistant", "content": friendly_error(exc)}
             ]
-            yield history, "", "", question, gr.update(visible=True)
+            yield history, "", "", question, gr.update(visible=True), sid
 
-    def retry_failed(pending_question, history, sid, selected_model, progress_on):
+    def retry_failed(pending_question, history, sid, selected_model, progress_on, request: gr.Request = None):
         question = (pending_question or "").strip()
+        sid = resolve_session_id(sid, request)
         history = list(history or [])
         if not question:
             gr.Warning("No failed question to retry.")
-            yield history, "", "", "", gr.update(visible=False)
+            yield history, "", "", "", gr.update(visible=False), sid
             return
         if progress_on:
-            yield history, "", "Retrying…", question, gr.update(visible=True)
+            yield history, "", "Retrying…", question, gr.update(visible=True), sid
         else:
-            yield history, "", "", question, gr.update(visible=True)
+            yield history, "", "", question, gr.update(visible=True), sid
         try:
             svc = resolve_service()
             for kind, payload in _event_stream(svc, question, sid, progress_on):
                 if kind == "status":
-                    yield history, "", f"*{payload}…*", question, gr.update(visible=True)
+                    yield history, "", f"*{payload}…*", question, gr.update(visible=True), sid
                 elif kind == "result":
                     history = history + [
                         {"role": "assistant", "content": render_reply(payload, config)}
                     ]
-                    yield history, "", "", "", gr.update(visible=False)
+                    yield history, "", "", "", gr.update(visible=False), sid
                 else:
                     log_error(payload)
                     error_text = friendly_error(payload)
                     history = history + [
                         {"role": "assistant", "content": error_text}
                     ]
-                    yield history, "", "", question, gr.update(visible=True)
+                    yield history, "", "", question, gr.update(visible=True), sid
         except Exception as exc:
             log_error(exc)
             history = history + [
                 {"role": "assistant", "content": friendly_error(exc)}
             ]
-            yield history, "", "", question, gr.update(visible=True)
+            yield history, "", "", question, gr.update(visible=True), sid
 
-    def clear_chat(sid):
-        try:
-            resolve_service().clear_session(sid)
-        except Exception as exc:
-            log_error(exc)
-            gr.Warning("Could not clear the chat. Please try again.")
+    def clear_chat(sid, request: gr.Request = None):
+        old_id = sid if isinstance(sid, str) and sid.strip() else None
+        if old_id:
+            try:
+                resolve_service().clear_session(old_id)
+            except Exception as exc:
+                log_error(exc)
+                gr.Warning("Could not clear the chat. Please try again.")
         new_id = uuid.uuid4().hex
         return [], "", "", "", new_id, gr.update(visible=False)
 
-    def change_model(sid, selected_model):
+    def change_model(sid, selected_model, request: gr.Request = None):
+        sid = resolve_session_id(sid, request)
         try:
             resolve_service().set_model(sid, selected_model)
         except Exception as exc:
             log_error(exc)
             gr.Warning("Could not select that model. Check setup and try again.")
+        return sid
 
-    submit_outputs = [chatbot, message, status_line, pending, retry]
+    submit_outputs = [chatbot, message, status_line, pending, retry, session_id]
     gr.on(
         [send.click, message.submit],
         submit,
@@ -258,7 +270,7 @@ def chat_view(config, service=None):
     model.change(
         change_model,
         inputs=[session_id, model],
-        outputs=None,
+        outputs=[session_id],
         show_progress="hidden",
     )
     return {
