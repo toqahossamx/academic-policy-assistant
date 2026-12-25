@@ -376,7 +376,7 @@ class ChatbotService:
         answer,
         citations,
         model=None,
-        prompt_variant="guardrails",
+        prompt_variant="few_shot",
         retrieval_status="found",
         missing=(),
         clarifying_question="",
@@ -568,7 +568,9 @@ class ChatbotService:
 
         return result, None, usage, timings, prepared
 
-    def respond(self, question, session_id, *, prompt_variant="guardrails", progress=None):
+    def respond(
+        self, question, session_id, *, prompt_variant="few_shot", progress=None
+    ):
         if prompt_variant not in PROMPT_VARIANTS:
             raise ValueError(f"Unknown prompt variant: {prompt_variant}")
         question = self._validate_question(question)

@@ -856,7 +856,7 @@ class TestService(unittest.TestCase):
         )
         self.assertFalse(call["think"])
         self.assertEqual(call["keep_alive"], "10m")
-        self.assertNotIn("[P1]", call["messages"][0]["content"])
+        self.assertNotIn("EX-01-v1-01", call["messages"][0]["content"])
         self.assertIn("POLICY PASSAGES", call["messages"][1]["content"])
         self.assertEqual(retrieve.calls, [("When should I report a missed exam?", 6000)])
 
@@ -869,7 +869,10 @@ class TestService(unittest.TestCase):
         self.assertEqual(detail["retrieval_status"], "found")
         self.assertEqual(detail["retrieval_mode"], "live")
         self.assertEqual(detail["model"], "qwen3.5:9b-q4_K_M")
-        self.assertEqual(detail["prompt_variant"], "guardrails")
+        self.assertEqual(detail["prompt_variant"], "few_shot")
+        self.assertEqual(
+            client.calls[0]["messages"][0]["content"], SYSTEM_PROMPTS["few_shot"]
+        )
         self.assertEqual(detail["usage"]["eval_count"], 9)
         self.assertEqual(
             detail["sources"],

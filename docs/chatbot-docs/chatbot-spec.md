@@ -177,9 +177,9 @@ retrieve(standalone_query, budget=6000)
   - Concise (target ≤120 words), plain text, no HTML/links.
 - Prompt variants evaluated (same schema and retrieval for fairness):
   1. `short` — evidence-only minimal instruction.
-  2. `guardrails` — full rules above (production default unless measurements favor another).
-  3. `few_shot` — guardrails + 2–3 worked examples (answer / partial / insufficient).
-- Default prompt is zero-shot guardrails.
+  2. `guardrails` — full rules above.
+  3. `few_shot` — guardrails + 2–3 worked examples (production default; 2B needs the marker example to pass validation).
+- Default prompt is `few_shot` after testing showed Qwen 2B omitted `[P#]` markers with `guardrails` and all four models answered the sample question correctly with `few_shot`.
 
 ---
 
@@ -320,7 +320,7 @@ Top-level tabs:
 ### Generation experiment tab
 
 - Presets:
-  1. **Model comparison** — all 3 models with default prompt (`guardrails`) and memory (`window+rewrite`).
+  1. **Model comparison** — all 3 models with default prompt (`few_shot`) and memory (`window+rewrite`).
   2. **Prompt comparison** — `short`, `guardrails`, `few_shot` on default model.
   3. **Memory comparison** — `none`, `window-only`, `window+rewrite` on default model.
   4. **Single run** — choose one model, prompt variant, memory mode.
