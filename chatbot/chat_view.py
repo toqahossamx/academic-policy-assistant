@@ -112,6 +112,11 @@ def chat_view(config, service=None):
     with gr.Column(elem_id="chat-view", elem_classes="card"):
         gr.Markdown(
             "## Ask about a policy\nAnswers use only current saved policy passages and cite their sources."
+            + (
+                "\n\n*Temporary search: relevance and conflict checks are not connected yet.*"
+                if config["retrieval"]["mode"] == "sample"
+                else ""
+            )
         )
         chatbot = gr.Chatbot(
             type="messages",

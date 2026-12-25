@@ -25,7 +25,7 @@ DEFAULT_CONFIG = {
     "ollama": {
         "host": "http://127.0.0.1:11434",
         "connect_timeout_s": 3,
-        "rewrite_timeout_s": 10,
+        "rewrite_timeout_s": 30,
         "chat_timeout_s": 180,
     },
     "generation": {

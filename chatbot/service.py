@@ -1,10 +1,10 @@
 """Chatbot orchestration, bounded session memory and public API."""
 
-import re
 import threading
 import time
 from dataclasses import dataclass
 from importlib import import_module
+from itertools import zip_longest
 
 from .config import find_model, load_config, resolve_model
 from .errors import (
@@ -43,31 +43,6 @@ USAGE_FIELDS = (
     "eval_duration",
     "load_duration",
     "total_duration",
-)
-
-SAMPLE_CATALOG = (
-    (
-        {
-            "policy_id": "EX-01",
-            "version": 1,
-            "passage_id": "EX-01-v1-01",
-            "title": "Exam absence",
-            "category": "Exams",
-            "text": "Report a medical absence within 3 days of the exam.",
-        },
-        {"exam", "exams", "absence", "absent", "missed", "medical", "report"},
-    ),
-    (
-        {
-            "policy_id": "LI-01",
-            "version": 1,
-            "passage_id": "LI-01-v1-01",
-            "title": "Library fines",
-            "category": "Fees",
-            "text": "Library fines are paid at the front desk.",
-        },
-        {"library", "fine", "fines", "book", "books"},
-    ),
 )
 
 
@@ -225,22 +200,11 @@ class ChatbotService:
         }
 
     def _sample_retrieve(self, query, budget):
-        tokens = set(re.findall(r"[a-z0-9]+", query.lower()))
-        hits = [
-            dict(passage)
-            for passage, keywords in SAMPLE_CATALOG
-            if tokens & keywords
-        ]
-        selected = []
-        used = 0
-        for passage in hits:
-            size = len(passage["text"])
-            if used + size <= budget:
-                selected.append(passage)
-                used += size
-        if not selected:
-            return {"status": "missing", "passages": []}
-        return {"status": "found", "passages": selected}
+        # shortcut: no relevance or conflict checks, use "live" once Member 2's retrieve() exists
+        from knowledge.api import candidates
+
+        passages = prepare_passages(candidates(query, 3), budget=budget)
+        return {"status": "found" if passages else "missing", "passages": passages}
 
     def _live_retrieve(self, query, budget):
         try:
@@ -278,6 +242,16 @@ class ChatbotService:
                 f"Policy retrieval failed: {exc}"
             ) from exc
         return validate_retrieval_result(result)
+
+    def _search(self, queries):
+        """Search each distinct query; a conflict wins, otherwise merge by rank."""
+        results = [self._retrieve(query) for query in dict.fromkeys(queries)]
+        for result in results:
+            if result["status"] == "conflict":
+                return result
+        ranks = zip_longest(*(result["passages"] for result in results))
+        passages = [passage for rank in ranks for passage in rank if passage]
+        return {"status": "found" if passages else "missing", "passages": passages}
 
     def _generation_options(self, *, rewrite=False):
         gen = self.config["generation"]
@@ -594,18 +568,19 @@ class ChatbotService:
         )
 
         timings = {}
-        if turns:
-            self._emit(progress, "Resolving follow-up")
-            standalone_query, rewrite_ms = self._rewrite_query(
-                selected_model, question, prior_questions
-            )
-            if rewrite_ms is not None:
-                timings["rewrite_ms"] = rewrite_ms
-        else:
-            standalone_query = question
+        self._emit(
+            progress, "Resolving follow-up" if turns else "Understanding your question"
+        )
+        standalone_query, rewrite_ms = self._rewrite_query(
+            selected_model, question, prior_questions
+        )
+        if rewrite_ms is not None:
+            timings["rewrite_ms"] = rewrite_ms
 
         self._emit(progress, "Searching current policies")
-        retrieval = self._retrieve(standalone_query)
+        # A follow-up such as "how many days?" is too vague to search as typed.
+        queries = [standalone_query] if turns else [standalone_query, question]
+        retrieval = self._search(queries)
         retrieval_status = retrieval["status"]
 
         if retrieval_status == "missing":

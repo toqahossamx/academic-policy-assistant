@@ -449,6 +449,7 @@ class TestPrompts(unittest.TestCase):
         self.assertIn("How many days?", user)
         self.assertIn("Never copy policy facts", messages[0]["content"])
         self.assertNotIn('"role": "assistant"', user)
+        self.assertNotIn("PREVIOUS", build_rewrite_messages("Q", [])[1]["content"])
 
     def test_repair_messages(self):
         base = build_answer_messages("Q", self.passages)
@@ -774,8 +775,14 @@ class FakeClient:
         self.responses = list(responses)
         self.calls = []
         self.rewrite_timeout_s = rewrite_timeout_s
+        self.first_turn_query = None
 
     def chat(self, model, messages, **kwargs):
+        user = messages[-1]["content"]
+        if kwargs["format_schema"] == REWRITE_SCHEMA and user.startswith("LATEST"):
+            # First-turn rewrites echo the question unless a test sets a query.
+            query = self.first_turn_query or user.split("\n", 1)[1]
+            return chat_response({"query": query})
         self.calls.append({"model": model, "messages": messages, **kwargs})
         if not self.responses:
             raise AssertionError("Unexpected chat call")
@@ -1318,18 +1325,58 @@ class TestService(unittest.TestCase):
         self.assertEqual([t.status for t in turns], ["answer", "insufficient"])
         self.assertEqual(turns[1].standalone_query, "How many days to report a missed exam?")
 
-    def test_sample_retrieval_mode(self):
+    def test_sample_mode_uses_library_search(self):
         cfg = self.make_config()
         cfg["retrieval"]["mode"] = "sample"
         client = FakeClient(chat_response(sample_output()))
         service = ChatbotService(cfg, client=client)
-        detail = service.respond("When should I report a missed exam?", "s1")
+        with patch("knowledge.api.candidates", return_value=[self.p1]) as search:
+            detail = service.respond("When should I report a missed exam?", "s1")
+        search.assert_called_once_with("When should I report a missed exam?", 3)
         self.assertEqual(detail["citations"], ["EX-01-v1-01"])
         self.assertEqual(detail["retrieval_mode"], "sample")
 
-        public_missing = service.answer("What is the tuition fee?", "s2")
-        self.assertEqual(public_missing, {"answer": FIXED_REFUSAL_MESSAGE, "citations": []})
-        self.assertEqual(len(client.calls), 1)  # no LLM call for missing evidence
+        with patch("knowledge.api.candidates", return_value=[]):
+            missing = service.answer("What is the tuition fee?", "s2")
+        self.assertEqual(missing, {"answer": FIXED_REFUSAL_MESSAGE, "citations": []})
+        self.assertEqual(len(client.calls), 1)  # no answer call without evidence
+
+        with patch("knowledge.api.candidates", side_effect=RuntimeError("db down")):
+            with self.assertRaises(RetrievalUnavailable):
+                service.answer("When should I report a missed exam?", "s3")
+
+    def test_first_question_searches_formal_and_original_wording(self):
+        found = {"status": "found", "passages": [self.p1]}
+        missing = {"status": "missing", "passages": []}
+        question = "i was in hospital and couldnt make my final"
+
+        client = FakeClient(chat_response(sample_output()))
+        client.first_turn_query = "medical absence from an exam"
+        retrieve = retrieval_sequence(found, missing)
+        detail = self.make_service(client, retrieve).respond(question, "s1")
+        self.assertEqual(detail["status"], "answer")
+        self.assertEqual(
+            [query for query, _ in retrieve.calls],
+            ["medical absence from an exam", question],
+        )
+
+        both = {"status": "found", "passages": [self.p2, self.p1]}
+        client = FakeClient(chat_response(sample_output(answer="Report it [P1].")))
+        client.first_turn_query = "medical absence from an exam"
+        detail = self.make_service(client, retrieval_sequence(found, both)).respond(
+            question, "s1"
+        )
+        self.assertEqual(
+            detail["passage_labels"], {"P1": "EX-01-v1-01", "P2": "EX-02-v1-01"}
+        )
+
+        conflict = {"status": "conflict", "passages": [self.p1, self.p2]}
+        client = FakeClient()
+        client.first_turn_query = "medical absence from an exam"
+        detail = self.make_service(client, retrieval_sequence(found, conflict)).respond(
+            question, "s1"
+        )
+        self.assertEqual(detail["status"], "conflict")
 
     def test_public_wrappers_delegate(self):
         fake = MagicMock()
@@ -1471,6 +1518,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(
             stages,
             [
+                "Understanding your question",
                 "Searching current policies",
                 "Drafting answer",
                 "Checking quotes and sources",
