@@ -176,6 +176,7 @@ def chat_view(config, service=None):
         yield history, "", "", "", gr.update(visible=False), sid
         try:
             svc = resolve_service()
+            svc.set_model(sid, selected_model)
             for kind, payload in _event_stream(svc, question, sid, progress_on):
                 if kind == "status":
                     yield history, "", f"*{payload}…*", "", gr.update(visible=False), sid
@@ -212,6 +213,7 @@ def chat_view(config, service=None):
             yield history, "", "", question, gr.update(visible=True), sid
         try:
             svc = resolve_service()
+            svc.set_model(sid, selected_model)
             for kind, payload in _event_stream(svc, question, sid, progress_on):
                 if kind == "status":
                     yield history, "", f"*{payload}…*", question, gr.update(visible=True), sid
@@ -245,15 +247,6 @@ def chat_view(config, service=None):
         new_id = uuid.uuid4().hex
         return [], "", "", "", new_id, gr.update(visible=False)
 
-    def change_model(sid, selected_model, request: gr.Request = None):
-        sid = resolve_session_id(sid, request)
-        try:
-            resolve_service().set_model(sid, selected_model)
-        except Exception as exc:
-            log_error(exc)
-            gr.Warning("Could not select that model. Check setup and try again.")
-        return sid
-
     submit_outputs = [chatbot, message, status_line, pending, retry, session_id]
     gr.on(
         [send.click, message.submit],
@@ -274,12 +267,6 @@ def chat_view(config, service=None):
         outputs=[chatbot, message, status_line, pending, session_id, retry],
         show_progress="hidden",
     )
-    model.change(
-        change_model,
-        inputs=[session_id, model],
-        outputs=[session_id],
-        show_progress="hidden",
-    )
     return {
         "chatbot": chatbot,
         "message": message,
@@ -294,5 +281,4 @@ def chat_view(config, service=None):
         "on_submit": submit,
         "on_retry": retry_failed,
         "on_clear": clear_chat,
-        "on_model": change_model,
     }

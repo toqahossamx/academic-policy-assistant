@@ -645,6 +645,43 @@ class TestValidation(unittest.TestCase):
                 self.assertIsNone(result)
                 self.assertTrue(errors)
 
+    def test_numbers_must_match_the_cited_quote(self):
+        accepted = [
+            "Report it within 3 days [P1].",
+            "Report it within three days [P1].",
+            "Report it within 3 days. [P1]",
+            "Report it, e.g. by email, within 3 days [P1].",
+        ]
+        rejected = [
+            "Report it within 5 days [P1].",
+            "Report it within five days [P1].",
+            "Report it within 3 days. [P1] Fines are waived.",
+            "Fines are waived. Report it within 3 days [P1].",
+        ]
+        for answer in accepted + rejected:
+            with self.subTest(answer=answer):
+                _, errors = validate_output_data(sample_output(answer=answer), [self.p1])
+                self.assertEqual(bool(errors), answer in rejected, errors)
+        one_day = sample_passage(text="Report an absence within one day.")
+        _, errors = validate_output_data(
+            sample_output(
+                answer="Report it within 1 day [P1].",
+                citations=[{"passage_id": "EX-01-v1-01", "quote": one_day["text"]}],
+            ),
+            [one_day],
+        )
+        self.assertEqual(errors, [])
+        # The number must come from the passage that the sentence cites.
+        both = [
+            {"passage_id": p["passage_id"], "quote": p["text"]}
+            for p in (self.p1, self.p2)
+        ]
+        _, errors = validate_output_data(
+            sample_output(answer="Report it within 5 days [P1].", citations=both),
+            self.passages,
+        )
+        self.assertTrue(errors)
+
     def test_partial_clarify_insufficient_conflict(self):
         partial, errors = validate_output_data(
             sample_output(status="partial", missing=["Hospital exception is missing."]),

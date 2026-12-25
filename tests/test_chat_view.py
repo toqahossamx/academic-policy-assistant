@@ -162,7 +162,6 @@ class TestChatViewHelpers(unittest.TestCase):
                 "on_submit",
                 "on_retry",
                 "on_clear",
-                "on_model",
             },
         )
         self.assertIsInstance(components["chatbot"], gr.Chatbot)
@@ -263,8 +262,10 @@ class TestChatViewHelpers(unittest.TestCase):
         self.assertNotEqual(cleared[4], "sid-1")
         self.assertFalse(cleared[5].get("visible", True))
 
-        components["on_model"]("sid-1", "qwen3.5:4b")
-        self.assertEqual(service.models, [("sid-1", "qwen3.5:4b")])
+        service.models.clear()
+        for handler in ("on_submit", "on_retry"):
+            list(components[handler]("Again?", [], cleared[4], "qwen3.5:4b", False))
+        self.assertEqual(service.models, [(cleared[4], "qwen3.5:4b")] * 2)
 
 
 if __name__ == "__main__":

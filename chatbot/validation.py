@@ -24,6 +24,19 @@ _MARKDOWN_LINK_RE = re.compile(r"!?\[[^\]]*\]\([^)]*\)", re.DOTALL)
 _URL_RE = re.compile(r"(?i)\b(?:https?://|ftp://|www\.)")
 _MARKER_RE = re.compile(r"\[(P\d+)\]")
 _MATERIAL_RE = re.compile(r"[A-Za-z0-9]")
+_MARKER_AFTER_STOP_RE = re.compile(r"([.!?])((?:\s*\[P\d+\])+)")
+_ABBREVIATION_RE = re.compile(r"\b(e\.g|i\.e|dr|mr|mrs|ms|prof|vs)\.", re.IGNORECASE)
+_NUMBER_WORDS = {
+    word: str(value)
+    for value, word in enumerate(
+        "two three four five six seven eight nine ten eleven twelve thirteen "
+        "fourteen fifteen sixteen seventeen eighteen nineteen twenty".split(),
+        2,
+    )
+} | {"thirty": "30", "forty": "40", "fifty": "50", "sixty": "60", "ninety": "90"}
+_NUMBER_RE = re.compile(
+    r"\d+(?:[.,]\d+)*|\b(?:" + "|".join(_NUMBER_WORDS) + r")\b", re.IGNORECASE
+)
 
 
 def strip_unsafe_text(text):
@@ -205,23 +218,36 @@ def _validate_output_types(data):
     return errors
 
 
-def _validate_markers(answer, passages, citation_ids):
+def _sentences(answer):
+    text = _MARKER_AFTER_STOP_RE.sub(r"\2\1", answer.strip())
+    text = _ABBREVIATION_RE.sub(r"\1", text)
+    return re.split(r"(?<=[.!?])\s+|\n+", text)
+
+
+def _numbers(text):
+    return {
+        _NUMBER_WORDS.get(number.lower(), number.replace(",", ""))
+        for number in _NUMBER_RE.findall(text)
+    }
+
+
+def _validate_markers(answer, passages, citations):
     errors = []
+    citation_ids = {citation["passage_id"] for citation in citations}
+    titles = {passage["passage_id"]: passage["title"] for passage in passages}
     label_to_id = {
         f"P{index}": passage["passage_id"]
         for index, passage in enumerate(passages, 1)
     }
-    cited = set(citation_ids)
     all_markers = _MARKER_RE.findall(answer)
     for marker in all_markers:
         if marker not in label_to_id:
             errors.append(f"Unknown passage marker [{marker}].")
-        elif label_to_id[marker] not in cited:
+        elif label_to_id[marker] not in citation_ids:
             errors.append(
                 f"Marker [{marker}] does not map to a verified citation entry."
             )
-    sentences = re.split(r"(?<=[.!?])\s+|\n+", answer.strip())
-    for sentence in sentences:
+    for sentence in _sentences(answer):
         plain = _MARKER_RE.sub("", sentence)
         if not _MATERIAL_RE.search(plain):
             continue
@@ -229,6 +255,20 @@ def _validate_markers(answer, passages, citation_ids):
         if not markers:
             errors.append(
                 f"Material sentence has no [P#] citation marker: {sentence[:80]}"
+            )
+            continue
+        cited_ids = {label_to_id.get(marker) for marker in markers}
+        evidence = " ".join(
+            [titles[passage_id] for passage_id in cited_ids if passage_id]
+            + [c["quote"] for c in citations if c["passage_id"] in cited_ids]
+        )
+        # "one" is often a pronoun, so count it as a number only in the evidence.
+        evidence = re.sub(r"\bone\b", "1", evidence, flags=re.IGNORECASE)
+        unsupported = sorted(_numbers(plain) - _numbers(evidence))
+        if unsupported:
+            errors.append(
+                f"Numbers not found in the cited quotes ({', '.join(unsupported)}): "
+                f"{sentence[:80]}"
             )
     return errors
 
@@ -303,7 +343,7 @@ def validate_output_data(data, passages):
         if not answer:
             errors.append(f"status '{status}' requires non-empty answer text.")
         elif citations:
-            errors.extend(_validate_markers(answer, passages, citation_ids))
+            errors.extend(_validate_markers(answer, passages, citations))
     if status == "partial" and not missing:
         errors.append("status 'partial' requires at least one missing item.")
     if status == "clarify":
