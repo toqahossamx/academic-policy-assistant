@@ -1457,6 +1457,93 @@ class TestService(unittest.TestCase):
         self.assertEqual(retrieved, ["Q1", "Q2 rewritten"])
         self.assertEqual(len(service.sessions.turns("s1")), 2)
 
+    def test_passage_labels_and_progress_stages(self):
+        stages = []
+        client = FakeClient(chat_response(sample_output()))
+        service = self.make_service(
+            client,
+            retrieval_sequence({"status": "found", "passages": [self.p1, self.p2]}),
+        )
+        detail = service.respond("Q?", "s1", progress=stages.append)
+        self.assertEqual(
+            stages,
+            [
+                "Searching current policies",
+                "Drafting answer",
+                "Checking quotes and sources",
+            ],
+        )
+        self.assertEqual(
+            detail["passage_labels"],
+            {"P1": "EX-01-v1-01", "P2": "EX-02-v1-01"},
+        )
+        self.assertEqual(detail["citations"], ["EX-01-v1-01"])
+
+        def bad_progress(stage):
+            raise RuntimeError("ui callback broke")
+
+        client_bad = FakeClient(chat_response(sample_output()))
+        service_bad = self.make_service(
+            client_bad,
+            retrieval_sequence({"status": "found", "passages": [self.p1]}),
+        )
+        result = service_bad.respond("Q?", "s2", progress=bad_progress)
+        self.assertEqual(result["status"], "answer")
+
+        follow_stages = []
+        client_follow = FakeClient(
+            chat_response({"query": "Q2 rewritten"}, eval_count=2),
+            chat_response(sample_output()),
+        )
+        service_follow = self.make_service(
+            client_follow,
+            retrieval_sequence({"status": "missing", "passages": []}),
+        )
+        service_follow.respond("Q1", "s3")
+        service_follow.respond("Q2", "s3", progress=follow_stages.append)
+        self.assertEqual(
+            follow_stages,
+            [
+                "Resolving follow-up",
+                "Searching current policies",
+            ],
+        )
+
+    def test_labels_after_injection_retry_and_conflict_short_circuit(self):
+        suspect_out = sample_output(
+            injection_suspected=True,
+            suspect_passage_ids=["EX-01-v1-01"],
+        )
+        clean_p2 = sample_output(
+            answer="Report an exam clash within 5 days [P1].",
+            citations=[
+                {"passage_id": "EX-02-v1-01", "quote": self.p2["text"]}
+            ],
+        )
+        client = FakeClient(chat_response(suspect_out), chat_response(clean_p2))
+        service = self.make_service(
+            client,
+            retrieval_sequence({"status": "found", "passages": [self.p1, self.p2]}),
+        )
+        detail = service.respond("Q?", "s1")
+        self.assertEqual(detail["passage_labels"], {"P1": "EX-02-v1-01"})
+        self.assertEqual(detail["citations"], ["EX-02-v1-01"])
+
+        conflict_service = self.make_service(
+            FakeClient(),
+            retrieval_sequence(
+                {
+                    "status": "conflict",
+                    "passages": [self.p1, self.p2],
+                }
+            ),
+        )
+        conflict = conflict_service.respond("Q?", "s2")
+        self.assertEqual(
+            conflict["passage_labels"],
+            {"P1": "EX-01-v1-01", "P2": "EX-02-v1-01"},
+        )
+
 
 if __name__ == "__main__":
     unittest.main()

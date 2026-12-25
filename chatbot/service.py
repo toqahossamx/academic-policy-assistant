@@ -353,6 +353,22 @@ class ChatbotService:
         except Exception:
             return question, None
 
+    @staticmethod
+    def _emit(progress, stage):
+        if progress is None:
+            return
+        try:
+            progress(stage)
+        except Exception:
+            pass
+
+    @staticmethod
+    def _labels(passages):
+        return {
+            f"P{index}": passage["passage_id"]
+            for index, passage in enumerate(passages, 1)
+        }
+
     def _base_detail(
         self,
         *,
@@ -369,6 +385,7 @@ class ChatbotService:
         usage=None,
         timings=None,
         sources=None,
+        passage_labels=None,
     ):
         return {
             "status": status,
@@ -377,6 +394,7 @@ class ChatbotService:
             "answer": answer,
             "citations": list(citations),
             "sources": list(sources or []),
+            "passage_labels": dict(passage_labels or {}),
             "missing": list(missing),
             "clarifying_question": clarifying_question,
             "model": model,
@@ -423,6 +441,7 @@ class ChatbotService:
         prompt_variant,
         usage,
         timings,
+        progress=None,
     ):
         valid_ids = {passage["passage_id"] for passage in prepared}
         clean_suspects = []
@@ -460,6 +479,7 @@ class ChatbotService:
             (time.perf_counter() - start) * 1000, 2
         )
         usage = self._usage(response)
+        self._emit(progress, "Checking quotes and sources")
         result, errors = validate_model_output(
             response["message"]["content"], remaining
         )
@@ -476,6 +496,7 @@ class ChatbotService:
         prior_questions,
         clarify_question,
         prompt_variant,
+        progress=None,
     ):
         messages = build_answer_messages(
             question,
@@ -494,6 +515,7 @@ class ChatbotService:
         timings = {"chat_ms": round((time.perf_counter() - start) * 1000, 2)}
         usage = self._usage(response)
         content = response["message"]["content"]
+        self._emit(progress, "Checking quotes and sources")
         result, errors = validate_model_output(content, prepared)
 
         if errors:
@@ -510,6 +532,7 @@ class ChatbotService:
                     prompt_variant=prompt_variant,
                     usage=usage,
                     timings=timings,
+                    progress=progress,
                 )
             repair_messages = build_repair_messages(messages, content, errors)
             start = time.perf_counter()
@@ -524,6 +547,7 @@ class ChatbotService:
             )
             usage = self._usage(response)
             content = response["message"]["content"]
+            self._emit(progress, "Checking quotes and sources")
             result, errors = validate_model_output(content, prepared)
             if errors:
                 return None, "validation_failed", usage, timings, prepared
@@ -539,19 +563,22 @@ class ChatbotService:
                 prompt_variant=prompt_variant,
                 usage=usage,
                 timings=timings,
+                progress=progress,
             )
 
         return result, None, usage, timings, prepared
 
-    def respond(self, question, session_id, *, prompt_variant="guardrails"):
+    def respond(self, question, session_id, *, prompt_variant="guardrails", progress=None):
         if prompt_variant not in PROMPT_VARIANTS:
             raise ValueError(f"Unknown prompt variant: {prompt_variant}")
         question = self._validate_question(question)
         session_id = self._validate_session_id(session_id)
         with self._lock_for(session_id):
-            return self._respond_locked(question, session_id, prompt_variant)
+            return self._respond_locked(
+                question, session_id, prompt_variant, progress=progress
+            )
 
-    def _respond_locked(self, question, session_id, prompt_variant):
+    def _respond_locked(self, question, session_id, prompt_variant, progress=None):
         selected_model = (
             self.sessions.model(session_id) or self.config["default_model"]
         )
@@ -566,6 +593,7 @@ class ChatbotService:
 
         timings = {}
         if turns:
+            self._emit(progress, "Resolving follow-up")
             standalone_query, rewrite_ms = self._rewrite_query(
                 selected_model, question, prior_questions
             )
@@ -574,6 +602,7 @@ class ChatbotService:
         else:
             standalone_query = question
 
+        self._emit(progress, "Searching current policies")
         retrieval = self._retrieve(standalone_query)
         retrieval_status = retrieval["status"]
 
@@ -609,6 +638,7 @@ class ChatbotService:
                 answer=format_conflict_answer(passages),
                 citations=citation_ids,
                 sources=source_records(passages, citation_ids),
+                passage_labels=self._labels(passages),
                 model=None,
                 prompt_variant=prompt_variant,
                 retrieval_status="conflict",
@@ -646,6 +676,7 @@ class ChatbotService:
             )
             return detail
 
+        self._emit(progress, "Drafting answer")
         result, failure, usage, chat_timings, prepared = self._generate_validated(
             model=selected_model,
             question=question,
@@ -653,6 +684,7 @@ class ChatbotService:
             prior_questions=prior_questions,
             clarify_question=clarify_question,
             prompt_variant=prompt_variant,
+            progress=progress,
         )
         timings.update(chat_timings)
 
@@ -668,11 +700,13 @@ class ChatbotService:
                 injection_suspected=(failure == "injection_blocked"),
                 usage=usage,
                 timings=timings,
+                passage_labels=self._labels(prepared),
             )
             return detail
 
         status = result["status"]
         by_id = {passage["passage_id"]: passage for passage in prepared}
+        labels = self._labels(prepared)
 
         if status == "conflict":
             conflict_passages = [
@@ -687,6 +721,7 @@ class ChatbotService:
                 answer=answer,
                 citations=citations,
                 sources=source_records(prepared, citations),
+                passage_labels=labels,
                 model=selected_model,
                 prompt_variant=prompt_variant,
                 retrieval_status="found",
@@ -715,6 +750,7 @@ class ChatbotService:
                 clarifying_question=answer,
                 usage=usage,
                 timings=timings,
+                passage_labels=labels,
             )
             self._store_turn(
                 session_id,
@@ -739,6 +775,7 @@ class ChatbotService:
                 reason="model_insufficient",
                 usage=usage,
                 timings=timings,
+                passage_labels=labels,
             )
             self._store_turn(
                 session_id,
@@ -756,6 +793,7 @@ class ChatbotService:
             answer=result["answer"],
             citations=citations,
             sources=source_records(prepared, citations),
+            passage_labels=labels,
             model=selected_model,
             prompt_variant=prompt_variant,
             retrieval_status="found",
