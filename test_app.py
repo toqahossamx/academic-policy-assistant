@@ -115,6 +115,7 @@ class TestAppHelpers(unittest.TestCase):
             share=False,
             show_error=False,
             auth=[("student", "sp"), ("admin", "ap")],
+            auth_message="Sign in with your student or admin account to open Policy Desk.",
         )
 
 

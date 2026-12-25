@@ -109,17 +109,19 @@ def chat_view(config, service=None):
     def resolve_service():
         return service if service is not None else get_service()
 
-    with gr.Column(elem_classes="card"):
+    with gr.Column(elem_id="chat-view", elem_classes="card"):
         gr.Markdown(
             "## Ask about a policy\nAnswers use only current saved policy passages and cite their sources."
         )
         chatbot = gr.Chatbot(
             type="messages",
-            label="Chat",
-            height=420,
+            show_label=False,
+            height=320,
+            placeholder="Ask about a deadline, exception, or policy…",
             sanitize_html=True,
             allow_tags=False,
             show_copy_button=True,
+            elem_id="policy-chat",
         )
         with gr.Row():
             model = gr.Dropdown(

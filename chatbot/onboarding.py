@@ -29,6 +29,7 @@ from .errors import (
     UnknownModelError,
 )
 from .ollama import OllamaClient
+from .ui_style import CSS
 
 GIB = 1024 ** 3
 MODEL_9B = "qwen3.5:9b-q4_K_M"
@@ -536,14 +537,20 @@ def build_setup_app(config=None, path=None):
         else "Ollama is reachable. You can choose a model and download it if needed."
     )
     with gr.Blocks(
-        title="Policy Desk Setup", theme=gr.themes.Soft(primary_hue="teal")
+        title="Policy Desk Setup",
+        theme=gr.themes.Soft(primary_hue="teal"),
+        css=CSS,
     ) as app:
-        gr.Markdown("# Policy Desk — first-time setup")
+        gr.HTML(
+            '<div id="brand" style="margin-bottom:18px"><b>PD</b><div><small>Academic Policy Office</small><h1>Policy Desk setup</h1></div></div>',
+            container=False,
+            padding=False,
+        )
         gr.Markdown(
             "Set up the student chat locally. Nothing is installed automatically; "
             "downloads only start when you click the download button."
         )
-        with gr.Column(visible=True) as form:
+        with gr.Column(visible=True, elem_classes="card") as form:
             summary = gr.Markdown(summary_text)
             help_box = gr.Markdown(help_text)
             model = gr.Dropdown(
@@ -557,23 +564,25 @@ def build_setup_app(config=None, path=None):
             output = gr.Textbox(
                 label="Download / setup output",
                 interactive=False,
-                lines=8,
+                lines=5,
             )
             gr.Markdown("### Login accounts")
-            student_user = gr.Textbox(
-                value=base_config["auth"]["student"]["username"] or "student",
-                label="Student username",
-            )
-            student_pw = gr.Textbox(
-                type="password", label="Student password", value=""
-            )
-            admin_user = gr.Textbox(
-                value=base_config["auth"]["admin"]["username"] or "admin",
-                label="Admin username",
-            )
-            admin_pw = gr.Textbox(
-                type="password", label="Admin password", value=""
-            )
+            with gr.Row():
+                student_user = gr.Textbox(
+                    value=base_config["auth"]["student"]["username"] or "student",
+                    label="Student username",
+                )
+                student_pw = gr.Textbox(
+                    type="password", label="Student password", value=""
+                )
+            with gr.Row():
+                admin_user = gr.Textbox(
+                    value=base_config["auth"]["admin"]["username"] or "admin",
+                    label="Admin username",
+                )
+                admin_pw = gr.Textbox(
+                    type="password", label="Admin password", value=""
+                )
             finish = gr.Button("Finish setup", variant="primary")
         done = gr.Markdown(visible=False)
 

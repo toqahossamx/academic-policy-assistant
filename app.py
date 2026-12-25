@@ -10,36 +10,11 @@ from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_credential
 from chatbot.errors import ConfigError
 from chatbot.experiment_view import generation_experiment_view
 from chatbot.onboarding import build_setup_app, system_check_view
+from chatbot.ui_style import CSS
 from knowledge.api import library, candidates
 from knowledge.index import METHODS, MODELS, STORES, split
 from knowledge.benchmark import compare
 from retrieval.experiment_view import retrieval_experiment_view
-
-CSS = """
-.gradio-container {max-width:1140px!important;margin:auto!important;padding:24px!important}
-#brand {display:flex;align-items:center;gap:14px;margin-bottom:14px}
-#brand b {background:#106456;color:white;padding:12px;border-radius:14px;font-size:20px}
-#brand h1 {font-size:26px;letter-spacing:-1px;margin:0}
-#brand small {font-size:12px;letter-spacing:1.6px;color:var(--body-text-color-subdued)}
-.tab-nav button {font-weight:600!important;padding:12px 18px!important}
-.card {background:var(--block-background-fill);border:1px solid var(--border-color-primary);
-border-radius:18px;padding:22px!important;gap:15px!important}
-#library button {text-align:left}
-#library label {width:100%;padding:12px!important}
-#library .wrap {gap:8px}
-#library {max-height:380px;overflow:auto}
-#notice {color:var(--body-text-color-subdued);font-size:14px}
-#topbar {align-items:center!important;justify-content:space-between!important;gap:14px}
-#account-bar {align-items:center!important;justify-content:flex-end!important;gap:8px}
-#profile-badge {display:flex;align-items:center;gap:10px;padding:6px 12px 6px 6px;border:1px solid var(--border-color-primary);border-radius:999px;background:var(--block-background-fill)}
-#profile-badge .avatar {width:32px;height:32px;border-radius:50%;background:#106456;color:white;display:flex;align-items:center;justify-content:center;font-weight:700}
-#profile-badge .who {display:flex;flex-direction:column;line-height:1.15}
-#profile-badge small {font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:var(--body-text-color-subdued)}
-#profile-badge b {font-size:13px}
-#logout-btn {max-width:110px}
-footer {display:none!important}
-@media(max-width:700px){.gradio-container{padding:10px!important}.card{padding:14px!important}}
-"""
 
 
 def load_layout_config(path=None):
@@ -539,22 +514,25 @@ def build(config=None):
         title="Policy Desk", theme=gr.themes.Soft(primary_hue="teal"), css=CSS
     ) as app:
         with gr.Row(elem_id="topbar"):
-            with gr.Column(scale=8, min_width=260):
-                gr.HTML(
-                    '<div id="brand"><b>PD</b><div><small>ACADEMIC AFFAIRS</small><h1>Policy Desk</h1></div></div>'
+            gr.HTML(
+                '<div id="brand"><b>PD</b><div><small>Academic Policy Office</small><h1>Policy Desk</h1></div></div>',
+                container=False,
+                padding=False,
+            )
+            with gr.Row(elem_id="account-bar"):
+                profile = gr.HTML(
+                    "",
+                    elem_id="profile-slot",
+                    container=False,
+                    padding=False,
                 )
-            with gr.Column(scale=2, min_width=220):
-                with gr.Row(elem_id="account-bar"):
-                    profile = gr.HTML("")
-                    logout = gr.Button(
-                        "Logout", size="sm", elem_id="logout-btn"
-                    )
+                logout = gr.Button("Logout", size="sm", elem_id="logout-btn")
         logout.click(
             None,
             js="() => { window.location.href = '/logout'; }",
             queue=False,
         )
-        with gr.Tab("Ask a policy", visible=False) as chat_tab:
+        with gr.Tab("Ask a policy", visible=True) as chat_tab:
             chat_view(config)
         with gr.Tab("Policies", visible=False) as policies_tab:
             init, term, outputs = admin_view(admin_username)
@@ -600,6 +578,7 @@ def main():
         share=False,
         show_error=False,
         auth=auth_entries(config),
+        auth_message="Sign in with your student or admin account to open Policy Desk.",
     )
 
 
