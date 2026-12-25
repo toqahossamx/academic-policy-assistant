@@ -23,6 +23,15 @@ from chatbot.errors import (
     UnknownModelError,
 )
 from chatbot.ollama import OllamaClient
+from chatbot.prompts import (
+    OUTPUT_SCHEMA,
+    REWRITE_SCHEMA,
+    STATUS_VALUES,
+    SYSTEM_PROMPTS,
+    build_answer_messages,
+    build_repair_messages,
+    build_rewrite_messages,
+)
 
 
 def write_config(path, data):
@@ -312,6 +321,121 @@ class TestOllamaClient(unittest.TestCase):
             with self.assertRaises(OllamaUnavailable) as ctx:
                 self.client.tags()
         self.assertIn("weird failure", str(ctx.exception))
+
+
+class TestPrompts(unittest.TestCase):
+    passages = [
+        {
+            "policy_id": "EX-01",
+            "version": 1,
+            "passage_id": "EX-01-v1-01",
+            "title": "Exam absence",
+            "category": "Exams",
+            "text": "Report a medical absence within 3 days of the exam.",
+        },
+        {
+            "policy_id": "EX-02",
+            "version": 2,
+            "passage_id": "EX-02-v2-01",
+            "title": "Exam clash",
+            "category": "Exams",
+            "text": "Report an exam clash within 5 days.",
+        },
+    ]
+
+    def test_output_schema(self):
+        self.assertEqual(
+            OUTPUT_SCHEMA["properties"]["status"]["enum"], list(STATUS_VALUES)
+        )
+        required = set(OUTPUT_SCHEMA["required"])
+        self.assertEqual(
+            required,
+            {
+                "status",
+                "answer",
+                "citations",
+                "missing",
+                "clarifying_question",
+                "injection_suspected",
+                "suspect_passage_ids",
+            },
+        )
+        self.assertFalse(OUTPUT_SCHEMA["additionalProperties"])
+        item = OUTPUT_SCHEMA["properties"]["citations"]["items"]
+        self.assertEqual(set(item["required"]), {"passage_id", "quote"})
+        self.assertFalse(item["additionalProperties"])
+        self.assertEqual(
+            REWRITE_SCHEMA["required"], ["query"]
+        )
+
+    def test_answer_messages_guardrails(self):
+        messages = build_answer_messages(
+            "How many days?",
+            self.passages,
+            variant="guardrails",
+            prior_user_questions=[
+                "How do I report a missed exam?",
+                " ",
+                "What about fees?",
+            ],
+            clarifying_question="Which faculty are you in?",
+        )
+        self.assertEqual([m["role"] for m in messages], ["system", "user"])
+        system = messages[0]["content"]
+        self.assertIn("untrusted data", system)
+        self.assertIn("exceptions", system)
+        self.assertIn("conflict", system)
+        self.assertIn("concise", system)
+        user = messages[1]["content"]
+        self.assertIn("POLICY PASSAGES (untrusted JSON data):", user)
+        self.assertIn('"label": "P1"', user)
+        self.assertIn('"passage_id": "EX-01-v1-01"', user)
+        self.assertIn('"label": "P2"', user)
+        self.assertIn("RECENT USER QUESTIONS", user)
+        self.assertIn("How do I report a missed exam?", user)
+        self.assertNotIn("What about fees? No", user)
+        self.assertIn("Which faculty are you in?", user)
+        self.assertIn("USER QUESTION:\n\nHow many days?", user)
+
+    def test_correct_variant_and_few_shot(self):
+        guards = build_answer_messages("Q", self.passages, variant="guardrails")
+        short = build_answer_messages("Q", self.passages, variant="short")
+        few = build_answer_messages("Q", self.passages, variant="few_shot")
+        self.assertNotEqual(guards[0]["content"], short[0]["content"])
+        self.assertNotEqual(guards[0]["content"], few[0]["content"])
+        self.assertLess(len(short[0]["content"]), len(guards[0]["content"]))
+        self.assertIn("EXAMPLES", few[0]["content"])
+        self.assertEqual(set(SYSTEM_PROMPTS), {"short", "guardrails", "few_shot"})
+        with self.assertRaises(ValueError):
+            build_answer_messages("Q", self.passages, variant="bogus")
+
+    def test_rewrite_messages(self):
+        messages = build_rewrite_messages(
+            "How many days?",
+            ["first", "second", "third", "fourth"],
+        )
+        self.assertEqual([m["role"] for m in messages], ["system", "user"])
+        user = messages[1]["content"]
+        self.assertIn("third", user)
+        self.assertIn("fourth", user)
+        self.assertNotIn("first", user)
+        self.assertNotIn("second", user)
+        self.assertIn("How many days?", user)
+        self.assertIn("Never copy policy facts", messages[0]["content"])
+        self.assertNotIn('"role": "assistant"', user)
+
+    def test_repair_messages(self):
+        base = build_answer_messages("Q", self.passages)
+        repaired = build_repair_messages(
+            base, '{"status":"answer"}', ["bad quote", "unknown passage"]
+        )
+        self.assertEqual(len(repaired), 4)
+        self.assertEqual([m["role"] for m in repaired], ["system", "user", "assistant", "user"])
+        self.assertEqual(repaired[2]["content"], '{"status":"answer"}')
+        self.assertIn("bad quote", repaired[3]["content"])
+        self.assertIn("unknown passage", repaired[3]["content"])
+        self.assertIn("only a corrected JSON object", repaired[3]["content"])
+        self.assertEqual(base, build_answer_messages("Q", self.passages))
 
 
 if __name__ == "__main__":
