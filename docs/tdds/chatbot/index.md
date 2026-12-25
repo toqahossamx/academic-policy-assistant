@@ -20,7 +20,7 @@ This repo has no `docs/adls/` or `docs/workflows/documentation/tdd.md`; decision
 |---|---|---|
 | Phase 1 — Core chatbot service | `phase-1-core-service.md` | implemented |
 | Phase 2 — Gradio onboarding, chat, auth and app integration | `phase-2-onboarding-chat-auth.md` | draft |
-| Phase 3 — Evaluation fixtures and harness | not drafted yet | planned |
+| Phase 3 — Evaluation | `phase-3-evaluation.md` | draft |
 | Phase 4 — Staged model/prompt/memory experiments | not drafted yet | planned |
 | Phase 5 — Documentation, demo and handoff | not drafted yet | planned |
 
