@@ -544,7 +544,7 @@ def build(config=None):
                 with gr.Tab("Retrieval"):
                     retrieval_experiment_view()
                 with gr.Tab("Generation"):
-                    generation_experiment_view()
+                    generation_experiment_view(require_admin_for_app)
                 with gr.Tab("System check"):
                     system_check_view(guard=require_admin_for_app, config=config)
 

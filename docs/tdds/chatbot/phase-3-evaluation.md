@@ -1,6 +1,6 @@
 # Mazen Belal Student Chatbot — Phase 3 Evaluation
 
-**Status:** draft
+**Status:** implemented
 **Owner:** Mazen Belal
 **Index:** `docs/tdds/chatbot/index.md`
 **References:** Handbook pp. 16 and 18; `docs/chatbot-docs/chatbot-spec.md` §12; `docs/chatbot-docs/chatbot-plan.md` Phase 3
@@ -63,7 +63,7 @@ Each setup gets one row: correct out of total for answerable questions, refusals
 - Policies go into a temporary library that is deleted after the run. `data/live` is never opened.
 - Conversations that edit or delete a policy start from a fresh library each time.
 - For `prompts`, the passages found in the first setup are saved and reused, so only the prompt differs.
-- One unrecorded question loads each model first, so load time does not count. Close the app while measuring, because it shares the GPU.
+- One unrecorded question loads each model first, so load time does not count. Other models are unloaded before that, because a model that only partly fits on the GPU runs slower. Close the app while measuring, because it shares the GPU.
 - **Tokens:** `respond()` reports only its last model call. The script counts every call itself, including the query rewrite and any repair.
 - Every row stores the date, commit, model, prompt, memory, seed, question, reply, cited passages, outcome, time and tokens.
 

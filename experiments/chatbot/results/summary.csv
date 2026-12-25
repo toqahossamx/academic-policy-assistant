@@ -1,0 +1,7 @@
+label,preset,model,prompt,memory,answers,conflicts,refusals,chat,ask_backs,false_refusals,errors,median_s,slowest_s,avg_tokens_in,avg_tokens_out,model_gb,runs
+before,memory,qwen3.5:9b-q4_K_M,few_shot,on,11/11,,1/1,,0/1,0,0,3.3,5.7,1873,163,5.7,1
+before,memory,qwen3.5:9b-q4_K_M,few_shot,off,6/11,,0/1,,0/1,2,0,2.5,5.8,1789,142,5.7,1
+before,models,qwen3.5:9b-q4_K_M,few_shot,on,9/10,1/1,5/5,1/4,,1,0,2.5,6.0,1219,106,5.7,1
+before,models,gemma4:12b-it-qat,few_shot,on,7/10,1/1,5/5,0/4,,2,0,2.6,7.4,1164,99,7.4,1
+before,models,qwen3.5:4b,few_shot,on,5/10,1/1,5/5,1/4,,1,0,0.8,2.9,1008,65,3.2,1
+before,models,qwen3.5:2b,few_shot,on,7/10,0/1,4/5,2/4,,2,0,0.9,2.2,1539,115,2.4,1

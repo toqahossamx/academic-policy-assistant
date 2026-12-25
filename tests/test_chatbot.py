@@ -1,3 +1,4 @@
+import csv
 import io
 import json
 import os
@@ -9,6 +10,8 @@ import unittest
 import urllib.error
 from pathlib import Path
 from unittest.mock import MagicMock, patch
+
+import gradio as gr
 
 from chatbot.config import (
     EXAMPLE_CONFIG_PATH,
@@ -27,6 +30,7 @@ from chatbot.errors import (
     ServiceUnavailable,
     UnknownModelError,
 )
+from chatbot.experiment_view import generation_experiment_view, load_results
 from chatbot.ollama import OllamaClient
 from chatbot.prompts import (
     OUTPUT_SCHEMA,
@@ -60,6 +64,7 @@ from chatbot.validation import (
     validate_output_data,
     validate_retrieval_result,
 )
+from experiments.chatbot import run_eval
 
 
 def write_config(path, data):
@@ -1655,6 +1660,156 @@ class TestService(unittest.TestCase):
             conflict["passage_labels"],
             {"P1": "EX-01-v1-01", "P2": "EX-02-v1-01"},
         )
+
+
+class TestEvaluation(unittest.TestCase):
+    versions = {"Exam absence": 2, "Other": 1}
+
+    def reply(self, status="answer", answer="Report it within 5 days [P1].", cited=None):
+        cited = [("Exam absence", 2)] if cited is None else cited
+        return {
+            "status": status,
+            "answer": answer,
+            "sources": [{"title": t, "version": v} for t, v in cited],
+        }
+
+    def test_score_outcomes(self):
+        answer = {
+            "expect": "answer",
+            "must": ["5 days|five days"],
+            "must_not": ["3 days"],
+            "policy": "Exam absence",
+        }
+        refuse = {"expect": "refuse", "must_not": ["10 days"]}
+        conflict = {"expect": "conflict", "policies": ["Exam absence", "Other"]}
+        both = [("Exam absence", 2), ("Other", 1)]
+        cases = [
+            (answer, None, "error"),
+            (answer, self.reply(), "correct"),
+            (answer, self.reply(answer="Within FIVE days [P1]."), "correct"),
+            (answer, self.reply(answer="Within 15 days [P1]."), "wrong"),
+            (answer, self.reply(answer="It was 3 days, now 5 days [P1]."), "wrong"),
+            (answer, self.reply(cited=[("Exam absence", 1)]), "wrong"),
+            (answer, self.reply(cited=[("Other", 1)]), "wrong"),
+            (answer, self.reply("insufficient", cited=[]), "false_refusal"),
+            (answer, self.reply("clarify", cited=[]), "asked_back"),
+            (refuse, self.reply("insufficient", "Not found.", []), "correct"),
+            (refuse, self.reply(), "missed_refusal"),
+            (refuse, self.reply(answer="It was 10 days [P1]."), "wrong"),
+            (conflict, self.reply("conflict", cited=both), "correct"),
+            (conflict, self.reply("conflict"), "wrong"),
+            (conflict, self.reply(cited=both), "wrong"),
+            ({"expect": "chat"}, self.reply("clarify", "Hi!", []), "correct"),
+            ({"expect": "chat"}, self.reply("insufficient", "Not found.", []), "wrong"),
+            ({"expect": "chat"}, self.reply(), "wrong"),
+            ({"expect": "ask_back"}, self.reply("insufficient", "?", []), "correct"),
+            ({"expect": "ask_back"}, self.reply(), "wrong"),
+        ]
+        for i, (step, detail, expected) in enumerate(cases):
+            with self.subTest(i=i):
+                self.assertEqual(run_eval.score(step, detail, self.versions), expected)
+
+    def test_play_sessions_memory_and_policy_changes(self):
+        class Service:
+            eval_prompt = "few_shot"
+
+            def __init__(self):
+                self.sessions, self.cleared = [], []
+
+            def respond(self, question, session, prompt_variant):
+                self.sessions.append(session)
+                if question == "down":
+                    raise RetrievalUnavailable("down")
+                return {"answer": question}
+
+            def clear_session(self, session):
+                self.cleared.append(session)
+
+        steps = [
+            {"chat": "A", "ask": "1"},
+            {"chat": "B", "ask": "2"},
+            {"chat": "A", "ask": "3"},
+            {"chat": "A", "clear": True},
+            {"chat": "A", "ask": "4"},
+            {"ask": "down"},
+        ]
+        service = Service()
+        played = list(run_eval.play(steps, service, None, "on"))
+        a, b, a2, a3, _ = service.sessions
+        self.assertEqual(a, a2)
+        self.assertEqual(len({a, b, a3}), 3)
+        self.assertEqual(service.cleared, [a])
+        self.assertIsNone(played[-1][2])
+
+        service = Service()
+        list(run_eval.play(steps, service, None, "off"))
+        self.assertEqual(len(set(service.sessions)), 5)
+
+        library = MagicMock()
+        library.policies.return_value = [
+            {"title": "T", "category": "C", "policy_id": "P", "version": 1}
+        ]
+        changes = [{"edit": "T", "text": "new"}, {"delete": "T"}]
+        list(run_eval.play(changes, service, library, "on"))
+        edit, delete = library.change.call_args_list
+        self.assertEqual((edit.args, edit.kwargs), (("T", "C", "new", "P", 1), {"delete": False}))
+        self.assertTrue(delete.kwargs["delete"])
+
+    def test_cases_are_complete(self):
+        data = json.loads((run_eval.HERE / "cases.json").read_text(encoding="utf-8"))
+        titles = {policy["title"] for policy in data["policies"]}
+        steps = data["questions"] + [
+            step for c in data["conversations"] for step in c["steps"] if "ask" in step
+        ]
+        self.assertEqual((len(data["questions"]), len(data["conversations"])), (20, 5))
+        for step in steps:
+            with self.subTest(ask=step["ask"]):
+                run_eval.score(step, self.reply(), {})
+                self.assertLessEqual({step.get("policy", "Attendance")}, titles)
+                self.assertLessEqual(set(step.get("policies", [])), titles)
+
+    def test_summary_and_results_view(self):
+        row = dict.fromkeys(run_eval.FIELDS, "")
+        row.update(model="m", tokens_in=10, tokens_out=2, seed=42, model_gb=1.5)
+        rows = [
+            {**row, "expect": "answer", "outcome": "correct", "seconds": 1},
+            {**row, "expect": "answer", "outcome": "false_refusal", "seconds": 3},
+            {**row, "expect": "refuse", "outcome": "correct", "seconds": 8, "seed": 43},
+        ]
+        with tempfile.TemporaryDirectory() as name:
+            folder = Path(name)
+            self.assertIn("No results yet", load_results(folder)[0])
+            with (folder / "models.csv").open("w", newline="") as file:
+                writer = csv.DictWriter(file, run_eval.FIELDS)
+                writer.writeheader()
+                writer.writerows(rows)
+            (summary,) = run_eval.write_summary(folder)
+            self.assertEqual(summary["answers"], "1/2")
+            self.assertEqual(summary["refusals"], "1/1")
+            self.assertEqual(summary["chat"], "")
+            self.assertEqual(summary["false_refusals"], 1)
+            self.assertEqual((summary["median_s"], summary["slowest_s"]), (3.0, 8.0))
+            self.assertEqual(summary["runs"], 2)
+            # Rebuilding must not count summary.csv as results.
+            self.assertEqual(run_eval.write_summary(folder), [summary])
+            _, table, files = load_results(folder)
+            self.assertEqual(len(table), 1)
+            self.assertEqual(len(files), 2)
+
+    def test_results_view_is_guarded(self):
+        guard = MagicMock(side_effect=PermissionError)
+        with gr.Blocks():
+            load = generation_experiment_view(guard)
+        with self.assertRaises(PermissionError):
+            load(None)
+
+    def test_missing_models_are_skipped(self):
+        client = MagicMock()
+        client.tags.return_value = {"models": []}
+        write = MagicMock()
+        with patch("knowledge.api.Library"):
+            run_eval.run("models", 1, "", client, load_config(EXAMPLE_CONFIG_PATH), write)
+        write.assert_not_called()
 
 
 if __name__ == "__main__":

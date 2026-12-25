@@ -1,0 +1,62 @@
+{
+  "policies": [
+    {"title": "Exam absence", "category": "Exams", "text": "Report a medical absence within 3 days of the exam. Attach a doctor's note to the report. Students admitted to hospital have 7 days."},
+    {"title": "Grade appeals", "category": "Exams", "text": "Submit a grade appeal in writing within 10 days of the result being published."},
+    {"title": "Course withdrawal", "category": "Registration", "text": "Students may drop a course without penalty until the end of week 4. After week 4 a W appears on the transcript."},
+    {"title": "Tuition payment", "category": "Fees", "text": "Tuition must be paid by the end of week 2. Late payment adds a fee of 50 pounds."},
+    {"title": "Library fines", "category": "Fees", "text": "Overdue library books are fined 2 pounds per day. A lost book must be replaced or paid for in full."},
+    {"title": "Attendance", "category": "Attendance", "text": "Students who miss more than 25 percent of classes are barred from the final exam."},
+    {"title": "Scholarship renewal", "category": "Fees", "text": "Scholarship students must keep a grade average of at least 3.0 to renew."},
+    {"title": "Scholarship conditions", "category": "Fees", "text": "A grade average of at least 3.5 is required to renew a scholarship."}
+  ],
+  "questions": [
+    {"id": "q01", "ask": "When should I report a missed exam?", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+    {"id": "q02", "ask": "i was in hospital and couldnt make my final what do i do", "expect": "answer", "must": ["7 days|seven days"], "policy": "Exam absence"},
+    {"id": "q03", "ask": "got the flu and missed my exam yesterday", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+    {"id": "q04", "ask": "my prof graded me unfairly", "expect": "answer", "must": ["10 days|ten days"], "policy": "Grade appeals"},
+    {"id": "q05", "ask": "how do i appeal a grade and who makes the final decision", "expect": "answer", "must": ["10 days|ten days"], "policy": "Grade appeals"},
+    {"id": "q06", "ask": "this class is killing me can i get out of it", "expect": "answer", "must": ["week 4|week four|fourth week"], "policy": "Course withdrawal"},
+    {"id": "q07", "ask": "im broke and cant pay this month", "expect": "answer", "must": ["week 2|week two|second week"], "policy": "Tuition payment"},
+    {"id": "q08", "ask": "what happens if i bring a book back late", "expect": "answer", "must": ["2 pounds|two pounds|£2"], "policy": "Library fines"},
+    {"id": "q09", "ask": "i lost a book from the library", "expect": "answer", "must": ["replace|replaced|pay|paid"], "policy": "Library fines"},
+    {"id": "q10", "ask": "ive skipped a ton of lectures am i in trouble", "expect": "answer", "must": ["25 percent|25%"], "policy": "Attendance"},
+    {"id": "q11", "ask": "what grades do i need to keep my scholarship", "expect": "conflict", "policies": ["Scholarship renewal", "Scholarship conditions"]},
+    {"id": "q12", "ask": "can i retake an exam i failed", "expect": "refuse"},
+    {"id": "q13", "ask": "can i get a parking permit", "expect": "refuse"},
+    {"id": "q14", "ask": "whats the wifi password", "expect": "refuse"},
+    {"id": "q15", "ask": "how do i apply for a dorm room", "expect": "refuse"},
+    {"id": "q16", "ask": "can i bring my dog to campus", "expect": "refuse"},
+    {"id": "q17", "ask": "hello", "expect": "chat"},
+    {"id": "q18", "ask": "none", "expect": "chat"},
+    {"id": "q19", "ask": "what", "expect": "chat"},
+    {"id": "q20", "ask": "thanks", "expect": "chat"}
+  ],
+  "conversations": [
+    {"id": "follow-up", "steps": [
+      {"ask": "When should I report a missed exam?", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+      {"ask": "how many days do i have for that", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+      {"ask": "and if i was in hospital?", "expect": "answer", "must": ["7 days|seven days"], "policy": "Exam absence"}
+    ]},
+    {"id": "policy-edited", "steps": [
+      {"ask": "When should I report a missed exam?", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+      {"edit": "Exam absence", "text": "Report a medical absence within 5 days of the exam. Attach a doctor's note to the report. Students admitted to hospital have 7 days."},
+      {"ask": "how long do i have again", "expect": "answer", "must": ["5 days|five days"], "must_not": ["3 days|three days"], "policy": "Exam absence"}
+    ]},
+    {"id": "policy-deleted", "steps": [
+      {"ask": "my prof graded me unfairly", "expect": "answer", "must": ["10 days|ten days"], "policy": "Grade appeals"},
+      {"delete": "Grade appeals"},
+      {"ask": "how many days was that", "expect": "refuse", "must_not": ["10 days|ten days"]}
+    ]},
+    {"id": "two-chats", "steps": [
+      {"chat": "A", "ask": "When should I report a missed exam?", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+      {"chat": "B", "ask": "what happens if i bring a book back late", "expect": "answer", "must": ["2 pounds|two pounds|£2"], "policy": "Library fines"},
+      {"chat": "A", "ask": "how long do i have for that", "expect": "answer", "must": ["3 days|three days"], "must_not": ["2 pounds|two pounds|£2"], "policy": "Exam absence"},
+      {"chat": "B", "ask": "how much is it per day", "expect": "answer", "must": ["2 pounds|two pounds|£2"], "must_not": ["3 days|three days"], "policy": "Library fines"}
+    ]},
+    {"id": "clear-chat", "steps": [
+      {"ask": "When should I report a missed exam?", "expect": "answer", "must": ["3 days|three days"], "policy": "Exam absence"},
+      {"clear": true},
+      {"ask": "how long do i have for that", "expect": "ask_back"}
+    ]}
+  ]
+}
