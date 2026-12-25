@@ -94,7 +94,7 @@ retrieve(standalone_query, budget=6000)
 ### `answer(question, session_id) -> {"answer": str, "citations": list[str]}`
 
 - `answer` is final text: supported answer text with `[P1]`-style markers, or a deterministic missing/clarify/insufficient/conflict message.
-- `citations` is a deduplicated list of `passage_id` strings in citation order; empty list for missing/insufficient/clarify/deterministic conflict.
+- `citations` is a deduplicated list of `passage_id` strings in citation order; `answer`/`partial` cite only validated cited passages, `conflict` cites all conflicting passage IDs, and `missing`/`insufficient`/`clarify` return an empty list.
 - Only passage metadata from this turn's fresh retrieval may populate source titles/versions.
 - Empty/blank question or invalid identity inputs raise `ValueError`; unknown model selection raises `ValueError`.
 - Service failures raise a dedicated exception (e.g. `ServiceUnavailable`) so the UI can offer retry without confusing it with missing evidence.
