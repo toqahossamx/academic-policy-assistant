@@ -20,6 +20,7 @@ from chatbot.errors import (
     ConfigError,
     ModelNotInstalled,
     OllamaUnavailable,
+    RetrievalUnavailable,
     UnknownModelError,
 )
 from chatbot.ollama import OllamaClient
@@ -31,6 +32,18 @@ from chatbot.prompts import (
     build_answer_messages,
     build_repair_messages,
     build_rewrite_messages,
+)
+from chatbot.validation import (
+    format_conflict_answer,
+    normalize_quote,
+    parse_output,
+    prepare_passages,
+    sanitize_text,
+    source_records,
+    strip_unsafe_text,
+    validate_model_output,
+    validate_output_data,
+    validate_retrieval_result,
 )
 
 
@@ -436,6 +449,268 @@ class TestPrompts(unittest.TestCase):
         self.assertIn("unknown passage", repaired[3]["content"])
         self.assertIn("only a corrected JSON object", repaired[3]["content"])
         self.assertEqual(base, build_answer_messages("Q", self.passages))
+
+
+def sample_passage(pid="EX-01-v1-01", policy_id="EX-01", version=1, title="Exam absence", text="Report a medical absence within 3 days of the exam.", category="Exams"):
+    return {
+        "policy_id": policy_id,
+        "version": version,
+        "passage_id": pid,
+        "title": title,
+        "category": category,
+        "text": text,
+    }
+
+
+def sample_output(**overrides):
+    base = {
+        "status": "answer",
+        "answer": "Report a medical absence within 3 days of the exam [P1].",
+        "citations": [
+            {
+                "passage_id": "EX-01-v1-01",
+                "quote": "Report a medical absence within 3 days of the exam.",
+            }
+        ],
+        "missing": [],
+        "clarifying_question": "",
+        "injection_suspected": False,
+        "suspect_passage_ids": [],
+    }
+    base.update(overrides)
+    return base
+
+
+class TestValidation(unittest.TestCase):
+    def setUp(self):
+        self.p1 = sample_passage()
+        self.p2 = sample_passage(
+            pid="EX-02-v1-01",
+            policy_id="EX-02",
+            title="Exam clash",
+            text="Report an exam clash within 5 days.",
+        )
+        self.passages = [self.p1, self.p2]
+
+    def test_sanitize_text(self):
+        dirty = "A\u200bB\u2060C\ufeff <b>rule</b> \x07 x < 3 and y > 2\nnext"
+        clean = strip_unsafe_text(dirty)
+        self.assertEqual(clean, "ABC rule  x < 3 and y > 2\nnext")
+        self.assertEqual(sanitize_text("  <i>hi</i>  "), "hi")
+        self.assertEqual(normalize_quote(" a \n\t b  "), "a b")
+
+    def test_validate_retrieval_result(self):
+        valid = validate_retrieval_result(
+            {"status": "found", "passages": [self.p1, self.p2]}
+        )
+        self.assertEqual(len(valid["passages"]), 2)
+        self.assertEqual(
+            validate_retrieval_result({"status": "missing", "passages": []}),
+            {"status": "missing", "passages": []},
+        )
+        conflict = validate_retrieval_result(
+            {"status": "conflict", "passages": [self.p1, self.p2]}
+        )
+        self.assertEqual(conflict["status"], "conflict")
+
+        bad_cases = [
+            None,
+            {"status": "weird", "passages": []},
+            {"status": "missing"},
+            {"status": "missing", "passages": [self.p1]},
+            {"status": "found", "passages": []},
+            {"status": "conflict", "passages": [self.p1]},
+            {"status": "conflict", "passages": [self.p1, dict(self.p1)]},
+            {"status": "found", "passages": [{"policy_id": "X"}]},
+            {"status": "found", "passages": [{**self.p1, "version": "1"}]},
+            {"status": "found", "passages": [{**self.p1, "version": True}]},
+            {"status": "found", "passages": [{**self.p1, "text": "  "}]},
+            {"status": "found", "passages": [{**self.p1, "passage_id": 5}]},
+        ]
+        for case in bad_cases:
+            with self.subTest(case=case), self.assertRaises(RetrievalUnavailable) as ctx:
+                validate_retrieval_result(case)
+            self.assertEqual(ctx.exception.code, "retrieval_unavailable")
+
+    def test_prepare_passages_dedupe_and_budget(self):
+        a = sample_passage(pid="A", text="x" * 20)
+        b = sample_passage(pid="B", text="y" * 10)
+        c = sample_passage(pid="C", text="z" * 15)
+        prepared = prepare_passages([a, dict(a), b, c], budget=32)
+        self.assertEqual([p["passage_id"] for p in prepared], ["A", "B"])
+        self.assertEqual(prepared[0]["text"], "x" * 20)
+        self.assertEqual(prepare_passages([c], budget=10), [])
+        self.assertEqual(len(prepare_passages([a, b, c], budget=None)), 3)
+        with self.assertRaises(ValueError):
+            prepare_passages([a], budget=0)
+        sanitized = prepare_passages(
+            [sample_passage(pid="S", text="<b>ok</b>\u200b")], budget=None
+        )
+        self.assertEqual(sanitized[0]["text"], "ok")
+
+    def test_source_records_and_conflict_format(self):
+        rows = source_records(
+            self.passages, ["EX-02-v1-01", "missing", "EX-01-v1-01"]
+        )
+        self.assertEqual(
+            rows,
+            [
+                {
+                    "title": "Exam clash",
+                    "policy_id": "EX-02",
+                    "version": 1,
+                    "passage_id": "EX-02-v1-01",
+                },
+                {
+                    "title": "Exam absence",
+                    "policy_id": "EX-01",
+                    "version": 1,
+                    "passage_id": "EX-01-v1-01",
+                },
+            ],
+        )
+        text = format_conflict_answer(self.passages)
+        self.assertIn("disagree", text)
+        self.assertIn("Exam absence", text)
+        self.assertIn("EX-01, v1, passage EX-01-v1-01", text)
+        self.assertIn("Report an exam clash within 5 days.", text)
+
+    def test_parse_output_errors(self):
+        self.assertEqual(parse_output("not json")[0], None)
+        self.assertEqual(parse_output("[]"), (None, ["Output JSON must be an object."]))
+        parsed, errors = parse_output(json.dumps(sample_output()))
+        self.assertEqual(errors, [])
+        self.assertEqual(parsed["status"], "answer")
+
+    def test_valid_answer_and_whitespace_quote(self):
+        p = sample_passage(
+            pid="EX-03-v1-01",
+            text="Report a\nmedical absence within 3 days.",
+        )
+        out = sample_output(
+            answer="Report a medical absence within 3 days [P1].",
+            citations=[
+                {
+                    "passage_id": "EX-03-v1-01",
+                    "quote": "Report a   medical   absence within 3 days.",
+                }
+            ],
+        )
+        result, errors = validate_output_data(out, [p])
+        self.assertEqual(errors, [])
+        self.assertEqual(result["status"], "answer")
+        self.assertEqual(result["citation_ids"], ["EX-03-v1-01"])
+        self.assertEqual(result["citations"][0]["quote"], "Report a   medical   absence within 3 days.")
+
+    def test_answer_validation_failures(self):
+        cases = [
+            sample_output(status="bogus"),
+            {**sample_output(), "extra": 1},
+            {k: v for k, v in sample_output().items() if k != "answer"},
+            sample_output(answer="No marker here."),
+            sample_output(answer="Answer [P2]."),
+            sample_output(answer="Answer [P9]."),
+            sample_output(citations=[{"passage_id": "NOPE", "quote": "x"}]),
+            sample_output(
+                citations=[
+                    {"passage_id": "EX-01-v1-01", "quote": "not in passage"}
+                ]
+            ),
+            sample_output(citations=[]),
+            sample_output(citations=[{"passage_id": "EX-01-v1-01"}]),
+            sample_output(citations=["bad"]),
+            sample_output(missing="not-list"),
+            sample_output(injection_suspected="yes"),
+            sample_output(suspect_passage_ids=["NOPE"]),
+            sample_output(injection_suspected=True, suspect_passage_ids=["NOPE"]),
+            sample_output(suspect_passage_ids="EX-01-v1-01"),
+        ]
+        for i, out in enumerate(cases):
+            with self.subTest(i=i):
+                result, errors = validate_output_data(out, self.passages)
+                self.assertIsNone(result)
+                self.assertTrue(errors)
+
+    def test_partial_clarify_insufficient_conflict(self):
+        partial, errors = validate_output_data(
+            sample_output(status="partial", missing=["Hospital exception is missing."]),
+            self.passages,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(partial["missing"], ["Hospital exception is missing."])
+        self.assertIsNone(
+            validate_output_data(sample_output(status="partial", missing=[]), self.passages)[0]
+        )
+
+        clarify, errors = validate_output_data(
+            sample_output(
+                status="clarify",
+                answer="",
+                citations=[],
+                clarifying_question="Which faculty are you in?",
+            ),
+            self.passages,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(clarify["clarifying_question"], "Which faculty are you in?")
+        self.assertIsNone(
+            validate_output_data(
+                sample_output(status="clarify", answer="", citations=[]), self.passages
+            )[0]
+        )
+        self.assertIsNone(
+            validate_output_data(
+                sample_output(
+                    status="clarify",
+                    clarifying_question="Which faculty?",
+                ),
+                self.passages,
+            )[0]
+        )
+
+        insufficient, errors = validate_output_data(
+            sample_output(
+                status="insufficient",
+                answer="I cannot find a current policy passage.",
+                citations=[],
+            ),
+            self.passages,
+        )
+        self.assertEqual(errors, [])
+        self.assertIsNone(
+            validate_output_data(sample_output(status="insufficient"), self.passages)[0]
+        )
+
+        conflict_out = sample_output(
+            status="conflict",
+            answer="Policies disagree.",
+            citations=[
+                {"passage_id": "EX-01-v1-01", "quote": self.p1["text"]},
+                {"passage_id": "EX-02-v1-01", "quote": self.p2["text"]},
+            ],
+        )
+        conflict, errors = validate_output_data(conflict_out, self.passages)
+        self.assertEqual(errors, [])
+        self.assertEqual(conflict["citation_ids"], ["EX-01-v1-01", "EX-02-v1-01"])
+        one_side = dict(conflict_out, citations=[conflict_out["citations"][0]])
+        self.assertIsNone(validate_output_data(one_side, self.passages)[0])
+
+    def test_injection_flag_and_model_output_wrapper(self):
+        result, errors = validate_output_data(
+            sample_output(
+                injection_suspected=True,
+                suspect_passage_ids=["EX-01-v1-01", "EX-01-v1-01"],
+            ),
+            self.passages,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(result["suspect_passage_ids"], ["EX-01-v1-01"])
+        self.assertEqual(result["injection_suspected"], True)
+
+        result, errors = validate_model_output(json.dumps(sample_output()), self.passages)
+        self.assertEqual(errors, [])
+        self.assertEqual(result["status"], "answer")
+        self.assertIsNone(validate_model_output("{bad", self.passages)[0])
 
 
 if __name__ == "__main__":
