@@ -64,6 +64,18 @@ class TestAppHelpers(unittest.TestCase):
         self.assertEqual(
             app.role_flags(config, None), (False, False, False, False)
         )
+        student_badge = app.profile_badge(config, request("student"))
+        self.assertIn("Student", student_badge)
+        self.assertIn("student", student_badge)
+        self.assertIn('class="avatar"', student_badge)
+        admin_badge = app.profile_badge(config, request("admin"))
+        self.assertIn("Admin", admin_badge)
+        self.assertEqual(app.profile_badge(config, request("other")), "")
+        self.assertEqual(app.profile_badge(config, None), "")
+        config["auth"]["student"]["username"] = "<b>evil</b>"
+        escaped = app.profile_badge(config, request("<b>evil</b>"))
+        self.assertNotIn("<b>evil</b>", escaped)
+        self.assertIn("&lt;b&gt;evil&lt;/b&gt;", escaped)
         self.assertTrue(app.is_admin_request(request("admin"), "admin"))
         self.assertFalse(app.is_admin_request(request("student"), "admin"))
         self.assertFalse(app.is_admin_request(None, "admin"))

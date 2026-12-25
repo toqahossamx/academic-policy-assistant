@@ -1,4 +1,5 @@
 import os
+from html import escape
 
 
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
@@ -28,6 +29,14 @@ border-radius:18px;padding:22px!important;gap:15px!important}
 #library .wrap {gap:8px}
 #library {max-height:380px;overflow:auto}
 #notice {color:var(--body-text-color-subdued);font-size:14px}
+#topbar {align-items:center!important;justify-content:space-between!important;gap:14px}
+#account-bar {align-items:center!important;justify-content:flex-end!important;gap:8px}
+#profile-badge {display:flex;align-items:center;gap:10px;padding:6px 12px 6px 6px;border:1px solid var(--border-color-primary);border-radius:999px;background:var(--block-background-fill)}
+#profile-badge .avatar {width:32px;height:32px;border-radius:50%;background:#106456;color:white;display:flex;align-items:center;justify-content:center;font-weight:700}
+#profile-badge .who {display:flex;flex-direction:column;line-height:1.15}
+#profile-badge small {font-size:10px;letter-spacing:.8px;text-transform:uppercase;color:var(--body-text-color-subdued)}
+#profile-badge b {font-size:13px}
+#logout-btn {max-width:110px}
 footer {display:none!important}
 @media(max-width:700px){.gradio-container{padding:10px!important}.card{padding:14px!important}}
 """
@@ -79,6 +88,25 @@ def role_flags(config, request):
     is_student = username == student_user
     is_admin = username == admin_user
     return (is_student or is_admin, is_admin, is_admin, is_admin)
+
+
+def profile_badge(config, request):
+    username = _username(request)
+    if not username:
+        return ""
+    if username == config["auth"]["admin"]["username"]:
+        role = "Admin"
+    elif username == config["auth"]["student"]["username"]:
+        role = "Student"
+    else:
+        return ""
+    initial = username[:1].upper() or "?"
+    return (
+        '<div id="profile-badge">'
+        f'<span class="avatar">{escape(initial)}</span>'
+        f'<span class="who"><small>{escape(role)}</small>'
+        f"<b>{escape(username)}</b></span></div>"
+    )
 
 
 def admin_view(admin_username=None):
@@ -510,8 +538,21 @@ def build(config=None):
     with gr.Blocks(
         title="Policy Desk", theme=gr.themes.Soft(primary_hue="teal"), css=CSS
     ) as app:
-        gr.HTML(
-            '<div id="brand"><b>PD</b><div><small>ACADEMIC AFFAIRS</small><h1>Policy Desk</h1></div></div>'
+        with gr.Row(elem_id="topbar"):
+            with gr.Column(scale=8, min_width=260):
+                gr.HTML(
+                    '<div id="brand"><b>PD</b><div><small>ACADEMIC AFFAIRS</small><h1>Policy Desk</h1></div></div>'
+                )
+            with gr.Column(scale=2, min_width=220):
+                with gr.Row(elem_id="account-bar"):
+                    profile = gr.HTML("")
+                    logout = gr.Button(
+                        "Logout", size="sm", elem_id="logout-btn"
+                    )
+        logout.click(
+            None,
+            js="() => { window.location.href = '/logout'; }",
+            queue=False,
         )
         with gr.Tab("Ask a policy", visible=False) as chat_tab:
             chat_view(config)
@@ -533,12 +574,15 @@ def build(config=None):
 
         def role_update(request: gr.Request = None):
             flags = role_flags(config, request)
-            return tuple(gr.update(visible=flag) for flag in flags)
+            return (
+                *tuple(gr.update(visible=flag) for flag in flags),
+                gr.update(value=profile_badge(config, request)),
+            )
 
         app.load(
             role_update,
             inputs=None,
-            outputs=[chat_tab, policies_tab, search_tab, experiments_tab],
+            outputs=[chat_tab, policies_tab, search_tab, experiments_tab, profile],
         )
     return app
 

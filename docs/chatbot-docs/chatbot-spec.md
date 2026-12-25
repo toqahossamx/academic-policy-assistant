@@ -307,6 +307,7 @@ Top-level tabs:
 
 ### Chat screen components (explicit `gr.Blocks`)
 
+- Header shows the signed-in profile badge (role + username) and a **Logout** button that redirects to Gradio's `/logout` route.
 - `gr.Chatbot` transcript with default Gradio HTML sanitization.
 - Question `gr.Textbox` + **Send** button.
 - **Clear chat** button: clears transcript, calls `clear_session(old_id)`, rotates `session_id`, clears retry/pending state.
