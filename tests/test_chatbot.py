@@ -39,6 +39,8 @@ from chatbot.prompts import (
 )
 from chatbot.service import (
     FIXED_REFUSAL_MESSAGE,
+    NOT_COVERED_MESSAGE,
+    UNVERIFIED_MESSAGE,
     ChatbotService,
     SessionStore,
     Turn,
@@ -682,6 +684,28 @@ class TestValidation(unittest.TestCase):
         )
         self.assertTrue(errors)
 
+    def test_only_a_kind_opening_may_go_uncited(self):
+        rule = " Report it within 3 days [P1]."
+        for opening in ("Sorry to hear you were in hospital.", "That sounds stressful!"):
+            with self.subTest(opening=opening):
+                _, errors = validate_output_data(
+                    sample_output(answer=opening + rule), [self.p1]
+                )
+                self.assertEqual(errors, [])
+        for answer in (
+            "Sorry to hear that, but you can't resit." + rule,
+            "Sorry to hear that, you have 5 days." + rule,
+            "Sorry to hear that, late work gets rejected." + rule,
+            "Sorry to hear that but late work gets rejected." + rule,
+            "Late reports are fine." + rule,
+            "Sorry to hear that. Late reports are fine." + rule,
+            rule.strip() + " Sorry to hear you were ill.",
+            "Sorry to hear you were ill.",
+        ):
+            with self.subTest(answer=answer):
+                _, errors = validate_output_data(sample_output(answer=answer), [self.p1])
+                self.assertTrue(errors)
+
     def test_partial_clarify_insufficient_conflict(self):
         partial, errors = validate_output_data(
             sample_output(status="partial", missing=["Hospital exception is missing."]),
@@ -1017,7 +1041,7 @@ class TestService(unittest.TestCase):
         )
         insuff = service.respond("Q?", "s3")
         self.assertEqual(insuff["status"], "insufficient")
-        self.assertEqual(insuff["answer"], FIXED_REFUSAL_MESSAGE)
+        self.assertEqual(insuff["answer"], NOT_COVERED_MESSAGE)
         self.assertEqual(insuff["citations"], [])
         self.assertEqual(insuff["reason"], "model_insufficient")
         self.assertEqual(service.sessions.turns("s3")[0].status, "insufficient")
@@ -1067,7 +1091,7 @@ class TestService(unittest.TestCase):
             client2, retrieval_sequence({"status": "found", "passages": [self.p1]})
         )
         detail2 = service2.respond("When should I report a missed exam?", "s1")
-        self.assertEqual(detail2["answer"], FIXED_REFUSAL_MESSAGE)
+        self.assertEqual(detail2["answer"], UNVERIFIED_MESSAGE)
         self.assertEqual(detail2["citations"], [])
         self.assertEqual(detail2["reason"], "validation_failed")
         self.assertEqual(service2.sessions.turns("s1"), [])
@@ -1113,7 +1137,7 @@ class TestService(unittest.TestCase):
             )
             detail = service.respond("Q?", "s2")
             self.assertEqual(detail["status"], "insufficient")
-            self.assertEqual(detail["answer"], FIXED_REFUSAL_MESSAGE)
+            self.assertEqual(detail["answer"], UNVERIFIED_MESSAGE)
             self.assertEqual(detail["reason"], "injection_blocked")
             self.assertTrue(detail["injection_suspected"])
             self.assertEqual(service.sessions.turns("s2"), [])

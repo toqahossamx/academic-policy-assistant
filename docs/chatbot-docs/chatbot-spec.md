@@ -145,7 +145,7 @@ retrieve(standalone_query, budget=6000)
 - Standard-library `urllib.request` + `json`; no new Python package.
 - Ollama base URL from config/env (default `http://127.0.0.1:11434`).
 - Endpoints: `POST /api/chat` (structured JSON generation), `GET /api/tags` or `/api/show` (model availability/metadata), `GET /api/ps` (loaded model memory), token/timing fields from chat response usage metadata.
-- Practical configurable timeouts: short connect timeout ~3 s; query rewrite ~10 s with fallback; generation/repair up to ~180 s (configurable for slow CPU models).
+- Practical configurable timeouts: short connect timeout ~3 s; query rewrite ~30 s (covers a cold model load) with fallback; generation/repair up to ~180 s (configurable for slow CPU models).
 - Documented hardware guide: default 9B for ~12 GB GPU; 4B for smaller GPUs/CPU; Gemma 12B QAT for ~12 GB GPU when quality/multilingual matters more than speed.
 
 ---
@@ -192,7 +192,7 @@ retrieve(standalone_query, budget=6000)
 3. Sanitize passages: strip invisible/control Unicode (e.g. tag/variation/zero-width chars), strip/escape HTML; keep text verbatim otherwise for quote checks.
 4. Require JSON schema fields; verify every `passage_id` belongs to this turn's fresh retrieval.
 5. Verify every citation `quote` is an exact substring of its cited passage after whitespace normalization.
-6. Verify every material sentence in `answer` has a valid `[P#]` marker mapping to a verified citation.
+6. Verify every material sentence in `answer` has a valid `[P#]` marker mapping to a verified citation, and that every number in it appears in the cited quotes or titles. One short kind opening sentence (e.g. "Sorry to hear you were ill.") may go uncited if it has no rule words or numbers.
 7. If validation fails: one bounded repair request including validation errors; if still invalid, fail closed to `insufficient` fixed reply.
 8. If `injection_suspected` is true: drop `suspect_passage_ids` (validated against current retrieval) and retry once from remaining passages; if none remain or still flagged, fail closed to `insufficient`. Log without exposing details to student.
 
@@ -203,7 +203,7 @@ retrieve(standalone_query, budget=6000)
 | `answer` | Every required part supported by current passages | Validated cited passage IDs | Answer text + numbered sources + footer |
 | `partial` | Some parts supported, some missing | Validated for supported claims | Supported text + named gaps + sources + footer |
 | `clarify` | One missing user fact changes which rule applies | None | One short clarifying question, no sources |
-| `insufficient` | No supporting evidence, or validation failed after repair | None | Fixed refusal message, no sources |
+| `insufficient` | No supporting evidence, or validation failed after repair | None | Fixed message for the cause (nothing found, not covered, could not verify), no sources |
 | `conflict` | `retrieve` returns conflict, or model flags conflict and Python verifies ≥2 distinct cited active passages with exact quotes | Both/all conflicting passage IDs | Deterministic conflict notice quoting both sides with metadata; refer to policy office |
 | Service error | Retrieval/Ollama failure or malformed payload | None | Friendly retry message; dedicated Retry button; failed turn not stored |
 
@@ -266,8 +266,8 @@ retrieve(standalone_query, budget=6000)
 
 ### Rewriting and answer context
 
-- Turn 1 / no history: `standalone_query = question` (no rewrite call).
-- Later turns: small local LLM rewrite request using selected model, last 1–2 prior user questions + current question, temp 0, short JSON `{"query": "..."}`, low token cap; timeout/parse error falls back to original question.
+- Every turn: small local LLM rewrite into a formal search query. Turn 1 searches both the rewrite and the original wording and merges the results; later turns search only the rewrite.
+- Rewrite request using selected model, last 1–2 prior user questions + current question, temp 0, short JSON `{"query": "..."}`, low token cap; timeout/parse error falls back to original question.
 - Rewrite model must only resolve references/topic, never copy policy facts/deadlines from assistant answers (they are not present anyway).
 - Answer-generation prompt gets:
   - current question,
@@ -285,7 +285,7 @@ retrieve(standalone_query, budget=6000)
 - Validate status in `{found, missing, conflict}` and all required passage fields; malformed response raises service error.
 - Configurable `retrieval_mode`:
   - `live` (production): calls Member 2's `retrieval.retrieve`; missing function = service error.
-  - `sample` (development before Member 2 lands): explicit sample provider using fictional passages (e.g. handbook EX-01 + unrelated rules); clearly labeled "Sample evidence" in UI/logs, never used for final metrics/demo claims.
+  - `sample` (development before Member 2 lands): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without relevance or conflict checks; labeled "Temporary search" in the chat, never used for final metrics/demo claims.
 - Evidence budget passed to `retrieve`: **6,000 characters**, configurable. Ratio basis: existing `Structure` chunks median 128 chars, mean 306, max 754; 6,000 chars ≈1,500 tokens, covers 5 worst-case or ~19 median chunks within 8K context.
 
 ---
@@ -311,8 +311,8 @@ Top-level tabs:
 - `gr.Chatbot` transcript with default Gradio HTML sanitization.
 - Question `gr.Textbox` + **Send** button.
 - **Clear chat** button: clears transcript, calls `clear_session(old_id)`, rotates `session_id`, clears retry/pending state.
-- Model dropdown: three configured models; default from config; change calls `set_model(session_id, model)`; can switch mid-session.
-- **Show progress** checkbox (default off) + separate status line above input: updates stages (`Resolving follow-up…`, `Searching current policies…`, `Drafting answer…`, `Checking quotes and sources…`) while final reply waits for validation; status line clears on completion.
+- Model dropdown: three configured models; default from config; each send or retry calls `set_model(session_id, model)`; can switch mid-session.
+- **Show progress** checkbox (default off) + separate status line above input: updates stages (`Understanding your question…` or `Resolving follow-up…`, `Searching current policies…`, `Drafting answer…`, `Checking quotes and sources…`) while final reply waits for validation; status line clears on completion.
 - **Retry** button for service failures: resends failed question without duplicating user bubble using currently selected model; failed turn absent from server memory.
 - Non-streaming final assistant message: answer text + numbered source list + footer.
 - Empty input validation; friendly error for config/model/service/runtime failures; no tracebacks shown.

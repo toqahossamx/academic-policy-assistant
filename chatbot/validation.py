@@ -26,6 +26,19 @@ _MARKER_RE = re.compile(r"\[(P\d+)\]")
 _MATERIAL_RE = re.compile(r"[A-Za-z0-9]")
 _MARKER_AFTER_STOP_RE = re.compile(r"([.!?])((?:\s*\[P\d+\])+)")
 _ABBREVIATION_RE = re.compile(r"\b(e\.g|i\.e|dr|mr|mrs|ms|prof|vs)\.", re.IGNORECASE)
+# One kind opening sentence may go uncited, but only in these forms: one clause, no rule words.
+_OPENING_RE = re.compile(
+    r"(?:(?:i'm |i am )?(?:so |very |really )?sorry (?:to hear|about|you)\b"
+    r"|that sounds (?:tough|hard|stressful|difficult|rough)\b"
+    r"|i hope you\b|good question\b|thanks for asking\b)[^\n,;:\u2013\u2014]{0,80}",
+    re.IGNORECASE,
+)
+_RULE_WORD_RE = re.compile(
+    r"\b(?:must|need|needs|have to|has to|can|cannot|could|may|might|should|will|won|"
+    r"allowed|required|eligible|entitled|exempt|waived|excused|free|deadline|policy|"
+    r"policies|rule|rules|not|but)\b|n['\u2019]t\b",
+    re.IGNORECASE,
+)
 _NUMBER_WORDS = {
     word: str(value)
     for value, word in enumerate(
@@ -231,6 +244,14 @@ def _numbers(text):
     }
 
 
+def _is_kind_opening(sentence):
+    return bool(
+        _OPENING_RE.fullmatch(sentence.replace("\u2019", "'"))
+        and not _RULE_WORD_RE.search(sentence)
+        and not _numbers(sentence)
+    )
+
+
 def _validate_markers(answer, passages, citations):
     errors = []
     citation_ids = {citation["passage_id"] for citation in citations}
@@ -247,7 +268,10 @@ def _validate_markers(answer, passages, citations):
             errors.append(
                 f"Marker [{marker}] does not map to a verified citation entry."
             )
-    for sentence in _sentences(answer):
+    sentences = _sentences(answer)
+    if len(sentences) > 1 and _is_kind_opening(sentences[0]):
+        sentences = sentences[1:]
+    for sentence in sentences:
         plain = _MARKER_RE.sub("", sentence)
         if not _MATERIAL_RE.search(plain):
             continue

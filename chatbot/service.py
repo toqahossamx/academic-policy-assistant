@@ -33,8 +33,17 @@ from .validation import (
 )
 
 FIXED_REFUSAL_MESSAGE = (
-    "I couldn't find a current policy passage that answers that. "
-    "Try rephrasing, or check with the policy office."
+    "I couldn't find a current policy about that. Try adding a detail, such as "
+    "the exam, fee or deadline you mean, or ask the policy office."
+)
+NOT_COVERED_MESSAGE = (
+    "I found policies on similar topics, but none of them answer your question. "
+    "The policy office can help with this one."
+)
+UNVERIFIED_MESSAGE = (
+    "I found policies that may apply, but I couldn't confirm an answer against "
+    "their text, so I'd rather not guess. Try asking in a different way, or check "
+    "with the policy office."
 )
 USAGE_FIELDS = (
     "prompt_eval_count",
@@ -668,7 +677,7 @@ class ChatbotService:
         if failure:
             detail = self._base_detail(
                 status="insufficient",
-                answer=FIXED_REFUSAL_MESSAGE,
+                answer=UNVERIFIED_MESSAGE,
                 citations=[],
                 model=selected_model,
                 prompt_variant=prompt_variant,
@@ -743,7 +752,7 @@ class ChatbotService:
         if status == "insufficient":
             detail = self._base_detail(
                 status="insufficient",
-                answer=FIXED_REFUSAL_MESSAGE,
+                answer=NOT_COVERED_MESSAGE,
                 citations=[],
                 model=selected_model,
                 prompt_variant=prompt_variant,
