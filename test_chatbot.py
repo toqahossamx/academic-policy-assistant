@@ -1,7 +1,10 @@
+import io
 import json
 import os
+import socket
 import tempfile
 import unittest
+import urllib.error
 from pathlib import Path
 from unittest.mock import patch
 
@@ -13,7 +16,13 @@ from chatbot.config import (
     resolve_model,
     validate_credentials,
 )
-from chatbot.errors import ConfigError, UnknownModelError
+from chatbot.errors import (
+    ConfigError,
+    ModelNotInstalled,
+    OllamaUnavailable,
+    UnknownModelError,
+)
+from chatbot.ollama import OllamaClient
 
 
 def write_config(path, data):
@@ -150,6 +159,159 @@ class TestConfig(unittest.TestCase):
         with self.assertRaises(UnknownModelError) as ctx:
             resolve_model(cfg, "unknown")
         self.assertEqual(ctx.exception.code, "unknown_model")
+
+
+class TestOllamaClient(unittest.TestCase):
+    def setUp(self):
+        self.client = OllamaClient(
+            "http://127.0.0.1:11434/",
+            connect_timeout_s=2,
+            rewrite_timeout_s=9,
+            chat_timeout_s=60,
+        )
+
+    def test_from_config(self):
+        cfg = load_config(EXAMPLE_CONFIG_PATH)
+        client = OllamaClient.from_config(cfg)
+        self.assertEqual(client.host, "http://127.0.0.1:11434")
+        self.assertEqual(client.chat_timeout_s, 180)
+
+    def test_chat_request_payload_and_response(self):
+        captured = {}
+
+        def fake_urlopen(request, timeout):
+            captured["request"] = request
+            captured["timeout"] = timeout
+            return io.BytesIO(
+                json.dumps(
+                    {
+                        "message": {"role": "assistant", "content": '{"ok": true}'},
+                        "eval_count": 4,
+                        "eval_duration": 1000000,
+                    }
+                ).encode()
+            )
+
+        schema = {"type": "object"}
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            result = self.client.chat(
+                "qwen3.5:4b",
+                [{"role": "user", "content": "hi"}],
+                format_schema=schema,
+                options={"temperature": 0.1, "num_ctx": 8192},
+                think=False,
+                keep_alive="10m",
+            )
+
+        request = captured["request"]
+        payload = json.loads(request.data.decode())
+        self.assertEqual(request.full_url, "http://127.0.0.1:11434/api/chat")
+        self.assertEqual(request.get_method(), "POST")
+        self.assertEqual(captured["timeout"], 60)
+        self.assertEqual(payload["model"], "qwen3.5:4b")
+        self.assertEqual(payload["format"], schema)
+        self.assertEqual(payload["options"]["num_ctx"], 8192)
+        self.assertFalse(payload["stream"])
+        self.assertFalse(payload["think"])
+        self.assertEqual(payload["keep_alive"], "10m")
+        self.assertEqual(result["eval_count"], 4)
+
+    def test_chat_uses_explicit_timeout(self):
+        def fake_urlopen(request, timeout):
+            self.assertEqual(timeout, self.client.rewrite_timeout_s)
+            return io.BytesIO(json.dumps({"message": {"content": "{}"}}).encode())
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            self.client.chat(
+                "qwen3.5:4b",
+                [{"role": "user", "content": "hi"}],
+                timeout=self.client.rewrite_timeout_s,
+            )
+
+    def test_tags_show_ps_endpoints(self):
+        calls = []
+
+        def fake_urlopen(request, timeout):
+            calls.append((request.get_method(), request.full_url, timeout, request.data))
+            return io.BytesIO(b"{}")
+
+        with patch("urllib.request.urlopen", side_effect=fake_urlopen):
+            self.client.tags()
+            self.client.show("qwen3.5:4b")
+            self.client.ps()
+
+        self.assertEqual(calls[0][:3], ("GET", "http://127.0.0.1:11434/api/tags", 2))
+        self.assertEqual(calls[1][:3], ("POST", "http://127.0.0.1:11434/api/show", 2))
+        self.assertEqual(json.loads(calls[1][3].decode()), {"model": "qwen3.5:4b"})
+        self.assertEqual(calls[2][:3], ("GET", "http://127.0.0.1:11434/api/ps", 2))
+
+    def test_missing_model_maps_to_actionable_error(self):
+        def fail(request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url,
+                404,
+                "Not Found",
+                {},
+                io.BytesIO(
+                    b'{"error": "model qwen3.5:4b not found, try pulling it first"}'
+                ),
+            )
+
+        with patch("urllib.request.urlopen", side_effect=fail):
+            with self.assertRaises(ModelNotInstalled) as ctx:
+                self.client.chat(
+                    "qwen3.5:4b", [{"role": "user", "content": "hi"}]
+                )
+        self.assertEqual(ctx.exception.code, "model_not_installed")
+        self.assertIn("ollama pull qwen3.5:4b", str(ctx.exception))
+        self.assertEqual(ctx.exception.model, "qwen3.5:4b")
+
+    def test_http_error_maps_to_ollama_unavailable(self):
+        def fail(request, timeout):
+            raise urllib.error.HTTPError(
+                request.full_url, 500, "Server Error", {}, io.BytesIO(b'{"error":"boom"}')
+            )
+
+        with patch("urllib.request.urlopen", side_effect=fail):
+            with self.assertRaises(OllamaUnavailable) as ctx:
+                self.client.tags()
+        self.assertEqual(ctx.exception.code, "ollama_unavailable")
+        self.assertIn("HTTP 500", str(ctx.exception))
+
+    def test_connection_and_timeout_errors(self):
+        for error in (
+            urllib.error.URLError("connection refused"),
+            TimeoutError("timed out"),
+            socket.timeout("timed out"),
+        ):
+            with self.subTest(error=type(error).__name__):
+                with patch("urllib.request.urlopen", side_effect=error):
+                    with self.assertRaises(OllamaUnavailable) as ctx:
+                        self.client.tags()
+                self.assertEqual(ctx.exception.code, "ollama_unavailable")
+
+    def test_invalid_json_and_bad_chat_shape(self):
+        with patch(
+            "urllib.request.urlopen", return_value=io.BytesIO(b"not-json")
+        ):
+            with self.assertRaises(OllamaUnavailable):
+                self.client.tags()
+
+        for body in (b"{}", b'{"message": {}}', b'{"message": {"content": 5}}'):
+            with self.subTest(body=body), patch(
+                "urllib.request.urlopen", return_value=io.BytesIO(body)
+            ):
+                with self.assertRaises(OllamaUnavailable):
+                    self.client.chat("qwen3.5:4b", [])
+
+    def test_response_error_field(self):
+        with patch(
+            "urllib.request.urlopen",
+            return_value=io.BytesIO(b'{"error":"weird failure"}'),
+        ):
+            with self.assertRaises(OllamaUnavailable) as ctx:
+                self.client.tags()
+        self.assertIn("weird failure", str(ctx.exception))
 
 
 if __name__ == "__main__":
