@@ -8,86 +8,126 @@ A local assistant that answers students' questions about university policies. Ev
 | Choosing the evidence for each question | Member 2 | `retrieval/` |
 | Student chat, login and the shared app | Mazen Belal (Member 3) | `chatbot/`, `app.py` |
 
-## Set up
+## Check your computer first
 
-You need Python 3.12, [uv](https://docs.astral.sh/uv/) and [Ollama](https://ollama.com/download).
+You will download one AI model. **One that is too big can make your computer very slow or freeze it**, so check what yours has:
 
-1. Install the Python packages:
+- **Windows:** open Task Manager > Performance. Look at Memory, and at GPU for "Dedicated GPU memory".
+- **Linux:** run `free -h` for memory and `nvidia-smi` for the graphics card.
+
+| Model name | Your computer needs | Download | In our tests |
+|---|---|---|---|
+| `qwen3.5:2b` | 8 GB of RAM, no graphics card | 2.7 GB | Makes the most mistakes |
+| `qwen3.5:4b` | Graphics card with 8 GB, or 16 GB of RAM | 3.3 GB | Fast, but misses more questions |
+| `qwen3.5:9b-q4_K_M` | Graphics card with 12 GB | 6.6 GB | Best results |
+| `gemma4:12b-it-qat` | Graphics card with 12 GB | 7.2 GB | As accurate as 9B, but slower |
+
+**Not sure? Choose `qwen3.5:2b`.** You can change it later.
+
+## Set up on Linux
+
+1. Install [Ollama](https://ollama.com/download), which runs the AI model in the background. If the app cannot reach it, run `ollama serve` in another terminal.
+
+2. Download this project and unzip it. Open a terminal in the folder that contains `app.py`.
+
+3. Install uv, which installs Python and the packages the app needs:
+
+   ```bash
+   curl -LsSf https://astral.sh/uv/install.sh | sh
+   ```
+
+   Close the terminal and open it again in the same folder. Then run:
 
    ```bash
    uv venv --python 3.12
-   uv pip install -r requirements.txt
+   uv pip install --torch-backend cpu -r requirements.txt
    ```
 
-2. Download a model. Choose by graphics memory:
+4. Download the model you chose. Replace `YOUR_MODEL` with its name:
 
-   | Your computer | Model | Command |
-   |---|---|---|
-   | About 12 GB or more | Qwen3.5 9B | `ollama pull qwen3.5:9b-q4_K_M` |
-   | About 8 GB, or no graphics card but 16 GB of RAM | Qwen3.5 4B | `ollama pull qwen3.5:4b` |
-   | Less than that | Qwen3.5 2B, which makes more mistakes | `ollama pull qwen3.5:2b` |
+   ```bash
+   ollama pull YOUR_MODEL
+   ```
 
-3. Make your settings file by copying the example:
-
-   Linux:
+5. Make your settings file:
 
    ```bash
    cp chatbot/config.example.json chatbot/config.json
    ```
 
-   Windows:
+   Open `chatbot/config.json` in any text editor, change these three lines and save it. Keep the quotation marks.
 
-   ```powershell
-   copy chatbot\config.example.json chatbot\config.json
-   ```
+   - Line 5: replace `REPLACE_ME_STUDENT_PASSWORD` with a password for students
+   - Line 9: replace `REPLACE_ME_ADMIN_PASSWORD` with a password for you
+   - Line 30: replace `REPLACE_ME_MODEL` with the model you chose
 
-4. Open **`chatbot/config.json`** and change these lines. The passwords are at the top:
-
-   ```json
-   "auth": {
-     "student": { "username": "student", "password": "REPLACE_ME_STUDENT_PASSWORD" },
-     "admin":   { "username": "admin",   "password": "REPLACE_ME_ADMIN_PASSWORD" }
-   }
-   ```
-
-   If you did not download Qwen3.5 9B, also change this line, just below the list of models:
-
-   ```json
-   "default_model": "qwen3.5:9b-q4_K_M"
-   ```
-
-   Git ignores this file, so your passwords stay on your computer.
-
-5. Start the app, open the link it prints and sign in:
-
-   Linux:
+6. Start the app:
 
    ```bash
    .venv/bin/python app.py
    ```
 
-   Windows:
+7. Open the link it shows, such as `http://127.0.0.1:7860`. **You should see a sign-in page.** Sign in as `admin` with your admin password.
+
+Next time, you only need steps 6 and 7. Keep the terminal open while you use the app, and press Ctrl + C to stop it.
+
+## Set up on Windows
+
+1. Install [Ollama](https://ollama.com/download), which runs the AI model, and open it once.
+
+2. Download this project and unzip it. Open the folder that contains `app.py`, click the address bar, type `powershell` and press Enter.
+
+3. Install uv, which installs Python and the packages the app needs:
+
+   ```powershell
+   powershell -ExecutionPolicy ByPass -c "irm https://astral.sh/uv/install.ps1 | iex"
+   ```
+
+   Close the terminal and open it again in the same folder. Then run:
+
+   ```powershell
+   uv venv --python 3.12
+   uv pip install --torch-backend cpu -r requirements.txt
+   ```
+
+4. Download the model you chose. Replace `YOUR_MODEL` with its name:
+
+   ```powershell
+   ollama pull YOUR_MODEL
+   ```
+
+5. Make your settings file:
+
+   ```powershell
+   copy chatbot\config.example.json chatbot\config.json
+   ```
+
+   Open `chatbot/config.json` in any text editor, change these three lines and save it. Keep the quotation marks.
+
+   - Line 5: replace `REPLACE_ME_STUDENT_PASSWORD` with a password for students
+   - Line 9: replace `REPLACE_ME_ADMIN_PASSWORD` with a password for you
+   - Line 30: replace `REPLACE_ME_MODEL` with the model you chose
+
+6. Start the app:
 
    ```powershell
    .venv\Scripts\python app.py
    ```
 
-   If something in the settings file is wrong, the app stops and tells you what to fix. The first search downloads a small search model.
+7. Open the link it shows, such as `http://127.0.0.1:7860`. **You should see a sign-in page.** Sign in as `admin` with your admin password.
 
-The library starts empty, so sign in as admin and add a policy before asking anything.
+Next time, you only need steps 6 and 7. Keep the terminal open while you use the app, and press Ctrl + C to stop it.
 
 ## Use it
+
+The library starts empty, so add a policy as admin before asking anything. The first search is slower, because it downloads a small search model.
 
 - **Student account:** the chat only.
 - **Admin account:** the chat, plus Policies, Test search and Experiments.
 
+To change a password or the model, edit `chatbot/config.json` and start the app again. Git ignores that file, so your passwords stay on your computer.
+
 Keep the app on your own computer. The login is simple, and it is not built to be put online.
-
-While changing code, this restarts the app whenever you save. On Windows, write `.venv\Scripts\` instead of `.venv/bin/`, here and below.
-
-```bash
-.venv/bin/watchfiles --filter python ".venv/bin/python app.py" app.py chatbot knowledge retrieval
-```
 
 ### Chat demo
 
@@ -103,7 +143,15 @@ While changing code, this restarts the app whenever you save. On Windows, write 
 3. In Experiments preview a long policy. Run Chunking with MiniLM and Chroma, then Models and Stores with Structure. Download each CSV. The lab uses synthetic examples only. Saved passages are under data/experiments/<run>/answers.json. Each run consumes disk space.
 4. Run test_library.py for real Chroma updates, failed writes and deletion, smoke.py for direct access, and evaluate.py after a default five-method benchmark for the extra paraphrase check. Use the same Python as above.
 
-## How the parts connect
+## For developers
+
+This restarts the app each time you save a Python file. Each restart clears the chat memory. On Windows, write `.venv\Scripts\` instead of `.venv/bin/`, here and below.
+
+```bash
+.venv/bin/watchfiles --filter python ".venv/bin/python app.py" app.py chatbot knowledge retrieval
+```
+
+### How the parts connect
 
 - `knowledge.api.candidates(query, limit)` returns a ranked list of passages with `policy_id`, `version` (integer), `passage_id`, `title`, `category` and `text`. An empty list means nothing passed the provisional 0.30 cutoff. An exception means the search failed.
 - `retrieval.retrieve(query, budget)` is still to be written by Member 2. It returns `{"status": "found" | "missing" | "conflict", "passages": [...]}`, and must be importable with `from retrieval import retrieve`. `budget` is the most characters of policy text to return. Then change `"mode"` in `chatbot/config.json` from `"sample"`, the temporary search, to `"live"`.
@@ -112,7 +160,7 @@ While changing code, this restarts the app whenever you save. On Windows, write 
 
 Work on `feature/knowledge-base`, `feature/retrieval` and `feature/chatbot`. Keep databases, passwords and model files out of Git.
 
-## Tests
+### Tests
 
 ```bash
 .venv/bin/python -m unittest discover -s tests -t .    # chatbot and app, no model needed
