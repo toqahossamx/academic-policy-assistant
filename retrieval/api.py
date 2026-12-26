@@ -10,7 +10,7 @@ def rerank_scores(query, passages):
     return _model.predict(pairs)
 
 
-def retrieve(query, budget, top_k=3, search=None, min_score=0.0):
+def retrieve(query, budget, top_k=3, search=None, min_score=-6.0):
     if search is None:  # use Toqa's search
         from knowledge.api import candidates
         search = candidates
