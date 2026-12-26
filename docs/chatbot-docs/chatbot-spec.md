@@ -192,7 +192,7 @@ retrieve(standalone_query, budget=6000)
 3. Sanitize passages: strip invisible/control Unicode (e.g. tag/variation/zero-width chars), strip/escape HTML; keep text verbatim otherwise for quote checks.
 4. Require JSON schema fields; verify every `passage_id` belongs to this turn's fresh retrieval.
 5. Verify every citation `quote` is an exact substring of its cited passage after whitespace normalization.
-6. Verify every material sentence in `answer` has a valid `[P#]` marker mapping to a verified citation, and that every number in it appears in the cited quotes or titles. One short kind opening sentence (e.g. "Sorry to hear you were ill.") may go uncited if it has no rule words or numbers.
+6. Verify that every `[P#]` marker maps to a verified citation, and that every number in a sentence appears in the quotes or titles it cites. A sentence with a number must have a marker. For each other sentence without a marker, a short model call describes what it tells the student and labels it `rule`, `not_covered` or `talk`; a `rule` fails validation. No wording is hardcoded. Known limit: it cannot tell when "the policy doesn't mention X" is false.
 7. If validation fails: one bounded repair request including validation errors; if still invalid, fail closed to `insufficient` fixed reply.
 8. If `injection_suspected` is true: drop `suspect_passage_ids` (validated against current retrieval) and retry once from remaining passages; if none remain or still flagged, fail closed to `insufficient`. Log without exposing details to student.
 
@@ -203,7 +203,8 @@ retrieve(standalone_query, budget=6000)
 | `answer` | Every required part supported by current passages | Validated cited passage IDs | Answer text + numbered sources + footer |
 | `partial` | Some parts supported, some missing | Validated for supported claims | Supported text + named gaps + sources + footer |
 | `clarify` | One missing user fact changes which rule applies | None | One short clarifying question, no sources |
-| `insufficient` | No supporting evidence, or validation failed after repair | None | Fixed message for the cause (nothing found, not covered, could not verify), no sources |
+| `insufficient` | No supporting evidence, or validation failed after repair | None | Refusal worded by the model and checked like chat replies; fixed text if that fails or if an answer could not be verified. No sources |
+| `chat` | Greeting, thanks, feelings, question about the assistant, or too vague to tell the topic | None | Short reply worded by the model, no search. Rejected in favour of fixed text if it contains a number, link or marker, or is labelled `rule` |
 | `conflict` | `retrieve` returns conflict, or model flags conflict and Python verifies ≥2 distinct cited active passages with exact quotes | Both/all conflicting passage IDs | Deterministic conflict notice quoting both sides with metadata; refer to policy office |
 | Service error | Retrieval/Ollama failure or malformed payload | None | Friendly retry message; dedicated Retry button; failed turn not stored |
 
@@ -214,10 +215,9 @@ retrieve(standalone_query, budget=6000)
 ### Citation display
 
 - Answer text uses sentence markers `[P1]`, `[P2]`, ...
-- Each assistant message includes its sources as a highlighted quote block:
-  `[P1] <title>, version <version> (passage <passage_id>)`
+- Each policy answer shows its sources as a highlighted block with the title, version and the exact quoted text. Markers are shown as `[1]`, `[2]` when there are several sources and hidden when there is one.
+- The model sees only labels (`P1`, `P2`); Python maps them to passage IDs. Random IDs in the prompt changed its answers.
 - `citations` API field holds only the ordered deduplicated passage IDs.
-- Footer: `Answered by <label>` (omitted for deterministic no-LLM replies).
 - Escape/sanitize all admin-authored metadata and answer text before Markdown rendering; no raw HTML/links/images from model/policy text.
 
 ---
@@ -266,8 +266,8 @@ retrieve(standalone_query, budget=6000)
 
 ### Rewriting and answer context
 
-- Every turn: small local LLM rewrite into a formal search query. Turn 1 searches both the rewrite and the original wording and merges the results; later turns search only the rewrite.
-- Rewrite request using selected model, last 1–2 prior user questions + current question, temp 0, short JSON `{"query": "..."}`, low token cap; timeout/parse error falls back to original question.
+- Every turn: a small model call returns what the student wants, `policy` or `chat`, and for `policy` a formal title to search for. Turn 1 searches both that title and the original wording and merges the results; later turns search only the title. It sees the prior questions and the last clarifying question or chat reply, or the topic of the last policy answer, never the answer itself. Temp 0; timeout/parse error falls back to a policy search for the original question.
+- Chat replies and refusals use temperature 0.7 and no fixed seed, so they vary. Policy answers stay at 0.1 with a fixed seed.
 - Rewrite model must only resolve references/topic, never copy policy facts/deadlines from assistant answers (they are not present anyway).
 - Answer-generation prompt gets:
   - current question,
@@ -285,7 +285,7 @@ retrieve(standalone_query, budget=6000)
 - Validate status in `{found, missing, conflict}` and all required passage fields; malformed response raises service error.
 - Configurable `retrieval_mode`:
   - `live` (production): calls Member 2's `retrieval.retrieve`; missing function = service error.
-  - `sample` (development before Member 2 lands): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without relevance or conflict checks; labeled "Temporary search" in the chat, never used for final metrics/demo claims.
+  - `sample` (development before Member 2 lands): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without relevance or conflict checks; noted in the staff System check, never used for final metrics/demo claims.
 - Evidence budget passed to `retrieve`: **6,000 characters**, configurable. Ratio basis: existing `Structure` chunks median 128 chars, mean 306, max 754; 6,000 chars ≈1,500 tokens, covers 5 worst-case or ~19 median chunks within 8K context.
 
 ---
@@ -310,11 +310,11 @@ Top-level tabs:
 - Header shows the signed-in profile badge (role + username) and a **Logout** button that redirects to Gradio's `/logout` route.
 - `gr.Chatbot` transcript with default Gradio HTML sanitization.
 - Question `gr.Textbox` with a built-in send button; Enter sends and Shift+Enter adds a line. An empty chat shows clickable example questions.
-- **Clear chat** button: clears transcript, calls `clear_session(old_id)`, rotates `session_id`, clears retry/pending state.
+- **New chat** button: stops a reply in progress, clears transcript, calls `clear_session(old_id)` in the background, rotates `session_id`, clears retry/pending state.
 - Model dropdown: three configured models; default from config; each send or retry calls `set_model(session_id, model)`; can switch mid-session.
-- **Show progress** checkbox (default on) + separate status line above input: updates stages (`Understanding your question…` or `Resolving follow-up…`, `Searching current policies…`, `Drafting answer…`, `Checking quotes and sources…`) while final reply waits for validation; status line clears on completion.
+- While a reply is being prepared, its bubble shows the current stage (such as `Searching current policies…`).
 - **Retry** button for service failures: resends failed question without duplicating user bubble using currently selected model; failed turn absent from server memory.
-- Non-streaming final assistant message: answer text + numbered source list + footer.
+- Non-streaming final assistant message: answer text + highlighted sources.
 - Empty input validation; friendly error for config/model/service/runtime failures; no tracebacks shown.
 - `session_id`: per-page `gr.State` UUID; new session starts empty; direct API calls create/use memory by provided session key.
 
