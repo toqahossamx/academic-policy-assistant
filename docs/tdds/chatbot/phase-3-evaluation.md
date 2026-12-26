@@ -3,7 +3,7 @@
 **Status:** implemented
 **Owner:** Mazen Belal
 **Index:** `docs/tdds/chatbot/index.md`
-**References:** Handbook pp. 16 and 18; `docs/chatbot-docs/chatbot-spec.md` §12; `docs/chatbot-docs/chatbot-plan.md` Phase 3
+**References:** Handbook pp. 16 and 18; `docs/chatbot-docs/chatbot-spec.md` §12
 **Decision sources:** Phase 3 scope review (2026-12-26). Where this part and spec §12 differ, this part is the smaller, newer scope.
 
 ## 1. Problem and scope

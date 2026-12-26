@@ -11,7 +11,7 @@
 - Member 1 owns `knowledge/` and provides `knowledge.api.library()`, `candidates(query, limit)`, and `app.admin_view()`. Existing staff tabs are `Policies`, `Test search`, and `Experiments`.
 - Member 2 owns `retrieval/` and must provide `retrieve(query, budget) -> {"status": "found" | "missing" | "conflict", "passages": [...]}`. Every passage must contain `policy_id`, `version` (integer), `passage_id`, `title`, `category`, `text`. This does not exist yet (`retrieval/experiment_view.py` is a placeholder).
 - Mazen Belal owns `chatbot/` and `app.py`, and must implement `answer(question, session_id)` and `clear_session(session_id)`.
-- Stack: Python 3.12, Gradio 5.50, existing `knowledge/` index with Chroma/Qdrant and Sentence Transformers. Ollama is not installed yet.
+- Stack: Python 3.12, Gradio 5.50, existing `knowledge/` index with Chroma/Qdrant and Sentence Transformers. Models run in Ollama.
 - Target machine: RTX 5070 Ti Laptop GPU (12 GB VRAM, 30 GB RAM); app must remain usable with smaller GPUs/CPU via model selection.
 - Retrieval returns only active policy versions; there is no scope/effective-date/authority metadata, so the chatbot can surface genuine conflicts but cannot compute legal precedence.
 - The app is one local process; loopback only, never exposed publicly.
@@ -29,7 +29,7 @@
 3. Surface genuine conflicts between active passages instead of choosing a side.
 4. Resolve vague follow-ups with a bounded, non-authoritative conversation memory while preventing stale answers after admin edits/deletions.
 5. Distinguish service failures from missing evidence and offer a retry path.
-6. Let users choose among three local Ollama models (including a lightweight fallback), benchmark all three, and document setup/hardware trade-offs.
+6. Let users choose among four local Ollama models (including lightweight fallbacks), benchmark all four, and document setup/hardware trade-offs.
 7. Keep student chat and staff/admin screens separated by server-side role checks.
 8. Produce reproducible generation evaluation results and artifacts for the handbook submission.
 
@@ -50,37 +50,29 @@
 **Chosen approach: Python-owned evidence gate.**
 
 ```
-User question + session_id + selected model
+Message + session + selected model
         │
         ▼
-[Turn 1? or no history] ──yes──► standalone_query = question
-        │ no
-        ▼
-Small LLM query rewrite from last user questions ──error──► fallback = original question
+Sort the message (small model call) ── fails ──► treat as a policy question, search as typed
         │
-        ▼
-retrieve(standalone_query, budget=6000)
-        │
-        ├─ missing ──► fixed "no current policy passage" reply, no citations, no LLM call
-        ├─ conflict ─► deterministic conflict notice quoting both/all passages, no LLM call
-        └─ found ───► validate passage fields; sanitize text; label passages P1..Pn
+        ├─ chat ────► short reply worded by the model, no search
+        └─ policy ──► search for the policy title it names
+                      (first message: also search the original wording)
                             │
-                            ▼
-             Ollama /api/chat (structured JSON, stream=false)
-                            │
-                            ▼
-             Python validation: schema, passage IDs, exact quotes,
-             sentence citation coverage, status, injection flag
-                            │
-               ┌────────────┴────────────┐
-          valid output              invalid / suspect injection
-               │                         │
-               │               one bounded repair/retry
-               │                         │
-               │                  still invalid ─► fixed insufficient reply
-               ▼
-      render answer + numbered sources + model/status footer
-      store completed turn metadata (never old assistant answer text)
+        ┌───────────────────┼───────────────────┐
+     missing             conflict             found
+        │                   │                   │
+   model words a      fixed notice that    model answers as JSON
+   refusal            quotes each policy   using passages P1..Pn
+                                                │
+                                                ▼
+                            Python checks: format, exact quotes, numbers,
+                            sentences without a source, signs of injection
+                                                │
+                              fails: one more try, then a fixed refusal
+                                                │
+                                                ▼
+                            Show the answer with the quoted policy text
 ```
 
 - Retrieval always runs fresh on every turn; no caching of passages, answers, or rewritten queries across policy mutations.
@@ -93,7 +85,7 @@ retrieve(standalone_query, budget=6000)
 
 ### `answer(question, session_id) -> {"answer": str, "citations": list[str]}`
 
-- `answer` is final text: supported answer text with `[P1]`-style markers, or a deterministic missing/clarify/insufficient/conflict message.
+- `answer` is final text: supported answer text with `[P1]`-style markers, a clarifying question, a chat reply, a refusal or a conflict notice.
 - `citations` is a deduplicated list of `passage_id` strings in citation order; `answer`/`partial` cite only validated cited passages, `conflict` cites all conflicting passage IDs, and `missing`/`insufficient`/`clarify` return an empty list.
 - Only passage metadata from this turn's fresh retrieval may populate source titles/versions.
 - Empty/blank question or invalid identity inputs raise `ValueError`; unknown model selection raises `ValueError`.
@@ -123,11 +115,11 @@ retrieve(standalone_query, budget=6000)
 | Qwen3.5 4B | `qwen3.5:4b` | 3.3–4.0 GB | Lightweight / lower-VRAM / CPU fallback (no-GPU recommended with ≥16 GiB RAM) |
 | Qwen3.5 2B | `qwen3.5:2b` | 2.7–3.1 GB | Ultra-light fallback for low-VRAM/low-RAM devices (no-GPU recommended with 8–<16 GiB RAM) |
 
-- Main benchmark covers the first three models; add a Qwen 2B CPU/accuracy check if time allows; all four remain selectable and documented.
+- The evaluation compares all four models.
 - Default model configured in `chatbot/config.json` (default `qwen3.5:9b-q4_K_M`).
 - Model dropdown in the chat screen; selection is per session. First-run wizard and admin System Check choose/recommend the default based on hardware (Section 11A).
 - Missing model or unreachable Ollama: fail with an actionable message (e.g. `ollama pull qwen3.5:9b-q4_K_M`) and preserve retry. **No auto-pull** of multi-GB models and **no silent fallback** to another model.
-- Benchmark fairness: identical prompt template, schema, seed, context and generation settings for all three models; only the model tag changes.
+- Benchmark fairness: identical prompt template, schema, seed, context and generation settings for all models; only the model tag changes.
 
 ### Generation defaults
 
@@ -199,8 +191,8 @@ retrieve(standalone_query, budget=6000)
 
 | Status | Trigger | Citations | Display |
 |---|---|---|---|
-| `answer` | Every required part supported by current passages | Validated cited passage IDs | Answer text + numbered sources + footer |
-| `partial` | Some parts supported, some missing | Validated for supported claims | Supported text + named gaps + sources + footer |
+| `answer` | Every required part supported by current passages | Validated cited passage IDs | Answer text + quoted sources |
+| `partial` | Some parts supported, some missing | Validated for supported claims | Supported text + named gaps + quoted sources |
 | `clarify` | One missing user fact changes which rule applies | None | One short clarifying question, no sources |
 | `insufficient` | No supporting evidence, or validation failed after repair | None | Refusal worded by the model and checked like chat replies; fixed text if that fails or if an answer could not be verified. No sources |
 | `chat` | Greeting, thanks, feelings, question about the assistant, or too vague to tell the topic | None | Short reply worded by the model, no search. Rejected in favour of fixed text if it contains a number, link or marker, or is labelled `rule` |
@@ -310,7 +302,7 @@ Top-level tabs:
 - `gr.Chatbot` transcript with default Gradio HTML sanitization.
 - Question `gr.Textbox` with a built-in send button; Enter sends and Shift+Enter adds a line. An empty chat shows clickable example questions.
 - **New chat** button: stops a reply in progress, clears transcript, calls `clear_session(old_id)` in the background, rotates `session_id`, clears retry/pending state.
-- Model dropdown: three configured models; default from config; each send or retry calls `set_model(session_id, model)`; can switch mid-session.
+- Model dropdown: four configured models; default from config; each send or retry calls `set_model(session_id, model)`; can switch mid-session.
 - While a reply is being prepared, its bubble shows the current stage (such as `Searching current policies…`).
 - **Retry** button for service failures: resends failed question without duplicating user bubble using currently selected model; failed turn absent from server memory.
 - Non-streaming final assistant message: answer text + highlighted sources.
@@ -376,6 +368,8 @@ Top-level tabs:
 ---
 
 ## 12. Evaluation Specification
+
+> This is the original, larger plan. What was built is described in `docs/tdds/chatbot/phase-3-evaluation.md`.
 
 ### Fixture and labels
 

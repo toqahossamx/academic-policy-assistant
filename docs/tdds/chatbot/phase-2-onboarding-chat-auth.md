@@ -1,10 +1,12 @@
 # Mazen Belal Student Chatbot — Phase 2 Onboarding, Chat and Auth
 
-**Status:** draft
+**Status:** implemented
 **Owner:** Mazen Belal
 **Index:** `docs/tdds/chatbot/index.md`
-**References:** Handbook pp. 14–17; `docs/chatbot-docs/chatbot-spec.md` §§5, 7–11, 11A; `docs/chatbot-docs/chatbot-plan.md` Phase 2; `README.md` handoff
+**References:** Handbook pp. 14–17; `docs/chatbot-docs/chatbot-spec.md` §§5, 7–11, 11A; `README.md` handoff
 **Decision sources:** Phase 2 commit plan (agreed); Phase 1 TDD part (`phase-1-core-service.md`)
+
+> This is the design as first planned. Where it differs from `docs/chatbot-docs/chatbot-spec.md`, the spec is current.
 
 ## 1. Problem and scope
 
@@ -111,4 +113,4 @@ Make the Phase 1 core usable in the local app: first-run cross-platform setup wi
 
 - **Open questions for review:** none blocking; all design points settled in spec/grill/Phase 2 commit plan.
 - **Assumptions to verify in implementation/smoke:** Gradio 5.50 auto-injects `gr.Request` into callbacks and supports per-page UUID `gr.State` initializer/visible tab updates; `gr.Chatbot(type="messages")` history shape; `smoke.py` launching `app.build()` without auth still works (example config fallback, fail-closed callbacks).
-- **Deferred:** full Generation experiment view and harness (Phase 3); Member 2 live retrieval integration behavior (only service error until delivered); README/setup/demo docs (Phase 5); optional cloud provider mode (plan §7); automatic model installation (never in scope).
+- **Deferred:** full Generation experiment view and harness (Phase 3); Member 2 live retrieval integration behavior (only service error until delivered); README/setup/demo docs (Phase 5); optional cloud provider mode; automatic model installation (never in scope).
