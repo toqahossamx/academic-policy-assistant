@@ -33,6 +33,8 @@ from chatbot.errors import (
 from chatbot.experiment_view import generation_experiment_view, load_results
 from chatbot.ollama import OllamaClient
 from chatbot.prompts import (
+    CHAT_SCHEMA,
+    LABEL_SCHEMA,
     OUTPUT_SCHEMA,
     REWRITE_SCHEMA,
     STATUS_VALUES,
@@ -42,6 +44,7 @@ from chatbot.prompts import (
     build_rewrite_messages,
 )
 from chatbot.service import (
+    CHAT_FALLBACK_MESSAGE,
     FIXED_REFUSAL_MESSAGE,
     NOT_COVERED_MESSAGE,
     UNVERIFIED_MESSAGE,
@@ -53,6 +56,7 @@ from chatbot.service import (
     set_model as service_set_model,
 )
 from chatbot.validation import (
+    clean_chat_reply,
     format_conflict_answer,
     normalize_quote,
     parse_output,
@@ -397,9 +401,7 @@ class TestPrompts(unittest.TestCase):
         item = OUTPUT_SCHEMA["properties"]["citations"]["items"]
         self.assertEqual(set(item["required"]), {"passage_id", "quote"})
         self.assertFalse(item["additionalProperties"])
-        self.assertEqual(
-            REWRITE_SCHEMA["required"], ["query"]
-        )
+        self.assertEqual(REWRITE_SCHEMA["required"], ["wants", "kind", "query"])
 
     def test_answer_messages_guardrails(self):
         messages = build_answer_messages(
@@ -422,7 +424,7 @@ class TestPrompts(unittest.TestCase):
         user = messages[1]["content"]
         self.assertIn("POLICY PASSAGES (untrusted JSON data):", user)
         self.assertIn('"label": "P1"', user)
-        self.assertIn('"passage_id": "EX-01-v1-01"', user)
+        self.assertNotIn("EX-01", user)
         self.assertIn('"label": "P2"', user)
         self.assertIn("RECENT USER QUESTIONS", user)
         self.assertIn("How do I report a missed exam?", user)
@@ -449,14 +451,13 @@ class TestPrompts(unittest.TestCase):
         )
         self.assertEqual([m["role"] for m in messages], ["system", "user"])
         user = messages[1]["content"]
-        self.assertIn("third", user)
+        self.assertIn("first", user)
         self.assertIn("fourth", user)
-        self.assertNotIn("first", user)
-        self.assertNotIn("second", user)
+        self.assertNotIn("PREVIOUS REPLY", user)
         self.assertIn("How many days?", user)
         self.assertIn("Never copy policy facts", messages[0]["content"])
         self.assertNotIn('"role": "assistant"', user)
-        self.assertNotIn("PREVIOUS", build_rewrite_messages("Q", [])[1]["content"])
+        self.assertNotIn("EARLIER", build_rewrite_messages("Q", [])[1]["content"])
 
     def test_repair_messages(self):
         base = build_answer_messages("Q", self.passages)
@@ -571,7 +572,9 @@ class TestValidation(unittest.TestCase):
 
     def test_source_records_and_conflict_format(self):
         rows = source_records(
-            self.passages, ["EX-02-v1-01", "missing", "EX-01-v1-01"]
+            self.passages,
+            ["EX-02-v1-01", "missing", "EX-01-v1-01"],
+            [{"passage_id": "EX-02-v1-01", "quote": "Report"}] * 2,
         )
         self.assertEqual(
             rows,
@@ -581,19 +584,21 @@ class TestValidation(unittest.TestCase):
                     "policy_id": "EX-02",
                     "version": 1,
                     "passage_id": "EX-02-v1-01",
+                    "quote": "Report",
                 },
                 {
                     "title": "Exam absence",
                     "policy_id": "EX-01",
                     "version": 1,
                     "passage_id": "EX-01-v1-01",
+                    "quote": "",
                 },
             ],
         )
         text = format_conflict_answer(self.passages)
         self.assertIn("disagree", text)
         self.assertIn("Exam absence", text)
-        self.assertIn("EX-01, v1, passage EX-01-v1-01", text)
+        self.assertIn("Exam absence (version 1)", text)
         self.assertIn("Report an exam clash within 5 days.", text)
 
     def test_parse_output_errors(self):
@@ -622,6 +627,18 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(result["status"], "answer")
         self.assertEqual(result["citation_ids"], ["EX-03-v1-01"])
         self.assertEqual(result["citations"][0]["quote"], "Report a   medical   absence within 3 days.")
+
+    def test_labels_are_translated_to_passage_ids(self):
+        result, errors = validate_output_data(
+            sample_output(
+                citations=[{"passage_id": "P1", "quote": self.p1["text"]}],
+                suspect_passage_ids=["P2"],
+            ),
+            self.passages,
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(result["citation_ids"], ["EX-01-v1-01"])
+        self.assertEqual(result["suspect_passage_ids"], ["EX-02-v1-01"])
 
     def test_answer_validation_failures(self):
         cases = [
@@ -662,8 +679,8 @@ class TestValidation(unittest.TestCase):
         rejected = [
             "Report it within 5 days [P1].",
             "Report it within five days [P1].",
-            "Report it within 3 days. [P1] Fines are waived.",
-            "Fines are waived. Report it within 3 days [P1].",
+            "Report it within 3 days. [P1] You get 9 more.",
+            "You get 9 more. Report it within 3 days [P1].",
         ]
         for answer in accepted + rejected:
             with self.subTest(answer=answer):
@@ -689,27 +706,27 @@ class TestValidation(unittest.TestCase):
         )
         self.assertTrue(errors)
 
-    def test_only_a_kind_opening_may_go_uncited(self):
-        rule = " Report it within 3 days [P1]."
-        for opening in ("Sorry to hear you were in hospital.", "That sounds stressful!"):
-            with self.subTest(opening=opening):
-                _, errors = validate_output_data(
-                    sample_output(answer=opening + rule), [self.p1]
-                )
-                self.assertEqual(errors, [])
-        for answer in (
-            "Sorry to hear that, but you can't resit." + rule,
-            "Sorry to hear that, you have 5 days." + rule,
-            "Sorry to hear that, late work gets rejected." + rule,
-            "Sorry to hear that but late work gets rejected." + rule,
-            "Late reports are fine." + rule,
-            "Sorry to hear that. Late reports are fine." + rule,
-            rule.strip() + " Sorry to hear you were ill.",
-            "Sorry to hear you were ill.",
-        ):
+    def test_sentences_without_a_source_are_listed_for_judging(self):
+        rule = "Report it within 3 days [P1]. "
+        result, errors = validate_output_data(
+            sample_output(answer="That sounds rough. " + rule + "It doesn't say who decides."),
+            [self.p1],
+        )
+        self.assertEqual(errors, [])
+        self.assertEqual(
+            result["uncited"], ["That sounds rough.", "It doesn't say who decides."]
+        )
+        for answer in (rule + "You have 5 days.", "That sounds rough."):
             with self.subTest(answer=answer):
                 _, errors = validate_output_data(sample_output(answer=answer), [self.p1])
                 self.assertTrue(errors)
+
+    def test_clean_chat_reply(self):
+        reply = "Hey! What would you like to know?"
+        self.assertEqual(clean_chat_reply(reply), reply)
+        for bad in ("You have 3 days.", "Sure [P1].", "See https://evil.example", " ", None):
+            with self.subTest(reply=bad):
+                self.assertIsNone(clean_chat_reply(bad))
 
     def test_partial_clarify_insufficient_conflict(self):
         partial, errors = validate_output_data(
@@ -842,13 +859,29 @@ class FakeClient:
         self.calls = []
         self.rewrite_timeout_s = rewrite_timeout_s
         self.first_turn_query = None
+        self.kind = "policy"
+        self.chat_reply = None
+        self.chat_calls = []
+        self.rules = ()
 
     def chat(self, model, messages, **kwargs):
         user = messages[-1]["content"]
+        if kwargs["format_schema"] == LABEL_SCHEMA:
+            if self.rules is None:
+                raise ServiceUnavailable("check down")
+            is_rule = any(rule in user for rule in self.rules)
+            return chat_response(
+                {"tells_student": "", "label": "rule" if is_rule else "talk"}
+            )
+        if kwargs["format_schema"] == CHAT_SCHEMA:
+            self.chat_calls.append({"messages": messages, **kwargs})
+            if self.chat_reply is None:
+                raise ServiceUnavailable("no chat reply set, so the fixed text is used")
+            return chat_response({"reply": self.chat_reply})
         if kwargs["format_schema"] == REWRITE_SCHEMA and user.startswith("LATEST"):
             # First-turn rewrites echo the question unless a test sets a query.
             query = self.first_turn_query or user.split("\n", 1)[1]
-            return chat_response({"query": query})
+            return chat_response({"kind": self.kind, "query": query})
         self.calls.append({"model": model, "messages": messages, **kwargs})
         if not self.responses:
             raise AssertionError("Unexpected chat call")
@@ -955,6 +988,7 @@ class TestService(unittest.TestCase):
                     "policy_id": "EX-01",
                     "version": 1,
                     "passage_id": "EX-01-v1-01",
+                    "quote": self.p1["text"],
                 }
             ],
         )
@@ -990,7 +1024,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(public2["citations"], ["EX-01-v1-01", "EX-02-v1-01"])
         self.assertIn("disagree", public2["answer"])
         self.assertIn("Exam absence", public2["answer"])
-        self.assertIn("EX-02, v1, passage EX-02-v1-01", public2["answer"])
+        self.assertIn("Exam clash (version 1)", public2["answer"])
         self.assertEqual(detail2["status"], "conflict")
         self.assertEqual(detail2["retrieval_status"], "conflict")
         self.assertEqual(len(detail2["sources"]), 2)
@@ -1232,7 +1266,7 @@ class TestService(unittest.TestCase):
                 {"passage_id": "EX-01-v2-01", "quote": v2["text"]}
             ],
         )
-        rewrite = chat_response({"query": "How many days to report a missed exam?"}, eval_count=5)
+        rewrite = chat_response({"kind": "policy", "query": "How many days to report a missed exam?"}, eval_count=5)
         client = FakeClient(
             chat_response(v1_out),
             rewrite,
@@ -1256,7 +1290,7 @@ class TestService(unittest.TestCase):
         rewrite_call = client.calls[1]
         self.assertEqual(rewrite_call["format_schema"], REWRITE_SCHEMA)
         self.assertEqual(rewrite_call["options"]["temperature"], 0.0)
-        self.assertEqual(rewrite_call["options"]["num_predict"], 48)
+        self.assertEqual(rewrite_call["options"]["num_predict"], 120)
         answer_call = client.calls[2]
         self.assertEqual(answer_call["format_schema"], OUTPUT_SCHEMA)
         prompt_user = answer_call["messages"][1]["content"]
@@ -1296,7 +1330,7 @@ class TestService(unittest.TestCase):
             citations=[],
             clarifying_question="Which faculty are you in?",
         )
-        rewrite = chat_response({"query": "Which faculty and deadline?"}, eval_count=3)
+        rewrite = chat_response({"kind": "policy", "query": "Which faculty and deadline?"}, eval_count=3)
         answer_out = sample_output()
         client2 = FakeClient(
             chat_response(clarify_out),
@@ -1375,7 +1409,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(client2.calls[0]["model"], "qwen3.5:2b")
 
     def test_delete_after_answer_returns_missing_not_history(self):
-        rewrite = chat_response({"query": "How many days to report a missed exam?"}, eval_count=4)
+        rewrite = chat_response({"kind": "policy", "query": "How many days to report a missed exam?"}, eval_count=4)
         client = FakeClient(chat_response(sample_output()), rewrite)
         retrieve = retrieval_sequence(
             {"status": "found", "passages": [self.p1]},
@@ -1444,6 +1478,62 @@ class TestService(unittest.TestCase):
         )
         self.assertEqual(detail["status"], "conflict")
 
+    def test_conversation_skips_search_and_is_remembered(self):
+        client = FakeClient(
+            chat_response({"kind": "policy", "query": "missed exam"}),
+            chat_response(sample_output()),
+        )
+        client.kind, client.chat_reply = "chat", "Hey! What's on your mind?"
+        retrieve = retrieval_sequence({"status": "found", "passages": [self.p1]})
+        service = self.make_service(client, retrieve)
+        detail = service.respond("hey there", "s1")
+        self.assertEqual((detail["status"], detail["citations"]), ("chat", []))
+        self.assertEqual(detail["answer"], "Hey! What's on your mind?")
+        self.assertEqual(retrieve.calls, [])
+        self.assertNotIn("seed", client.chat_calls[0]["options"])
+
+        service.respond("i missed my exam", "s1")
+        context = client.calls[0]["messages"][1]["content"]
+        self.assertIn("hey there", context)
+        self.assertIn("Hey! What's on your mind?", context)
+
+        client.chat_reply = "Bikes are fine indoors."
+        self.assertEqual(service.respond("hi", "s2")["answer"], client.chat_reply)
+        client.rules = ("Bikes",)
+        self.assertEqual(service.respond("hi", "s3")["answer"], CHAT_FALLBACK_MESSAGE)
+        client.rules = None
+        self.assertEqual(service.respond("hi", "s4")["answer"], CHAT_FALLBACK_MESSAGE)
+
+    def test_uncited_rule_is_repaired_but_ordinary_talk_is_kept(self):
+        rule = "Report it within 3 days of the exam [P1]."
+        found = {"status": "found", "passages": [self.p1]}
+        kind = chat_response(sample_output(answer="That sounds rough. " + rule))
+        client = FakeClient(kind)
+        detail = self.make_service(client, retrieval_sequence(found)).respond("Q?", "s1")
+        self.assertEqual(detail["answer"], "That sounds rough. " + rule)
+
+        invented = chat_response(sample_output(answer=rule + " Late reports are fine."))
+        client = FakeClient(invented, chat_response(sample_output()))
+        client.rules = ("Late reports",)
+        detail = self.make_service(client, retrieval_sequence(found)).respond("Q?", "s1")
+        self.assertNotIn("Late reports", detail["answer"])
+        self.assertIn("Late reports", client.calls[1]["messages"][3]["content"])
+
+    def test_refusals_are_worded_by_the_model_but_checked(self):
+        client = FakeClient()
+        client.chat_reply = "I don't have a policy on parking. The policy office can help."
+        missing = retrieval_sequence({"status": "missing", "passages": []})
+        service = self.make_service(client, missing)
+        detail = service.respond("can i park here", "s1")
+        self.assertEqual(detail["status"], "insufficient")
+        self.assertEqual(detail["answer"], client.chat_reply)
+        self.assertIn("found nothing", client.chat_calls[0]["messages"][1]["content"])
+        client.chat_reply = "No policy, but parking is allowed."
+        client.rules = ("parking is allowed",)
+        self.assertEqual(
+            service.respond("can i park here", "s2")["answer"], FIXED_REFUSAL_MESSAGE
+        )
+
     def test_public_wrappers_delegate(self):
         fake = MagicMock()
         fake.answer.return_value = {"answer": "ok", "citations": []}
@@ -1459,7 +1549,7 @@ class TestService(unittest.TestCase):
         flagged_invalid = sample_output(
             citations=[],
             injection_suspected=True,
-            suspect_passage_ids=["EX-01-v1-01"],
+            suspect_passage_ids=["P1"],
         )
         client = FakeClient(chat_response(flagged_invalid))
         service = self.make_service(
@@ -1558,7 +1648,7 @@ class TestService(unittest.TestCase):
                 release.wait(2)
             return {"status": "missing", "passages": []}
 
-        client = FakeClient(chat_response({"query": "Q2 rewritten"}, eval_count=2))
+        client = FakeClient(chat_response({"kind": "policy", "query": "Q2 rewritten"}, eval_count=2))
         service = self.make_service(client, retrieve)
         first = threading.Thread(target=lambda: service.answer("Q1", "s1"))
         first.start()
@@ -1609,7 +1699,7 @@ class TestService(unittest.TestCase):
 
         follow_stages = []
         client_follow = FakeClient(
-            chat_response({"query": "Q2 rewritten"}, eval_count=2),
+            chat_response({"kind": "policy", "query": "Q2 rewritten"}, eval_count=2),
             chat_response(sample_output()),
         )
         service_follow = self.make_service(

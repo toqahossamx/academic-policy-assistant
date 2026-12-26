@@ -16,14 +16,19 @@ from .errors import (
 )
 from .ollama import OllamaClient
 from .prompts import (
+    CHAT_SCHEMA,
+    LABEL_SCHEMA,
     OUTPUT_SCHEMA,
     PROMPT_VARIANTS,
     REWRITE_SCHEMA,
     build_answer_messages,
+    build_chat_messages,
+    build_label_messages,
     build_repair_messages,
     build_rewrite_messages,
 )
 from .validation import (
+    clean_chat_reply,
     format_conflict_answer,
     parse_output,
     prepare_passages,
@@ -44,6 +49,10 @@ UNVERIFIED_MESSAGE = (
     "I found policies that may apply, but I couldn't confirm an answer against "
     "their text, so I'd rather not guess. Try asking in a different way, or check "
     "with the policy office."
+)
+CHAT_FALLBACK_MESSAGE = (
+    "I can help with questions about university policies, such as exams, fees or "
+    "attendance. What would you like to know?"
 )
 USAGE_FIELDS = (
     "prompt_eval_count",
@@ -309,7 +318,8 @@ class ChatbotService:
             key: response[key] for key in USAGE_FIELDS if key in response
         }
 
-    def _rewrite_query(self, model, question, prior_questions):
+    def _understand(self, model, question, prior_questions, last_reply):
+        """Return (is_policy, search query, ms). A failure means: search as typed."""
         timeout = getattr(
             self.client,
             "rewrite_timeout_s",
@@ -319,22 +329,64 @@ class ChatbotService:
         try:
             response = self._chat(
                 model,
-                build_rewrite_messages(question, prior_questions),
+                build_rewrite_messages(question, prior_questions, last_reply),
                 format_schema=REWRITE_SCHEMA,
                 options=self._generation_options(rewrite=True),
                 timeout=timeout,
             )
             parsed, errors = parse_output(response["message"]["content"])
-            if errors or parsed is None:
-                raise ValueError("invalid rewrite JSON")
-            if set(parsed) != {"query"} or not isinstance(parsed.get("query"), str):
-                raise ValueError("invalid rewrite shape")
+            if errors:
+                raise ValueError("invalid JSON")
+            is_policy = {"policy": True, "chat": False}[parsed["kind"]]
             query = parsed["query"].strip()
-            if not query:
-                raise ValueError("empty rewrite query")
-            return query, round((time.perf_counter() - start) * 1000, 2)
+            if is_policy and not query:
+                raise ValueError("empty query")
+            return is_policy, query, round((time.perf_counter() - start) * 1000, 2)
         except Exception:
-            return question, None
+            return True, question, None
+
+    def _chat_reply(self, model, question, prior_questions, last_reply, fallback, refusal=None):
+        """Let the model word a reply that contains no policy facts."""
+        options = self._generation_options()
+        # Conversation should vary; only policy answers need to be repeatable.
+        options["temperature"] = 0.7
+        del options["seed"]
+        try:
+            response = self._chat(
+                model,
+                build_chat_messages(question, prior_questions, last_reply, refusal),
+                format_schema=CHAT_SCHEMA,
+                options=options,
+            )
+            parsed, _ = parse_output(response["message"]["content"])
+            reply = clean_chat_reply(parsed["reply"])
+        except Exception:
+            return fallback
+        return fallback if not reply or self._states_rule(model, reply) else reply
+
+    def _states_rule(self, model, text):
+        """Judge by meaning whether text without a source claims a university rule."""
+        try:
+            response = self._chat(
+                model,
+                build_label_messages(text),
+                format_schema=LABEL_SCHEMA,
+                options=self._generation_options(rewrite=True),
+            )
+            parsed, _ = parse_output(response["message"]["content"])
+            return parsed["label"] not in ("talk", "not_covered")
+        except Exception:
+            return True
+
+    def _validate(self, model, content, passages):
+        result, errors = validate_model_output(content, passages)
+        if not errors:
+            errors = [
+                f"This sentence states a rule but has no [P#] marker: {sentence[:80]}"
+                for sentence in result["uncited"]
+                if self._states_rule(model, sentence)
+            ]
+        return (None if errors else result), errors
 
     @staticmethod
     def _emit(progress, stage):
@@ -427,8 +479,10 @@ class ChatbotService:
         progress=None,
     ):
         valid_ids = {passage["passage_id"] for passage in prepared}
+        labels = self._labels(prepared)
         clean_suspects = []
         for suspect in suspects:
+            suspect = labels.get(suspect, suspect) if isinstance(suspect, str) else None
             if (
                 isinstance(suspect, str)
                 and suspect in valid_ids
@@ -463,8 +517,8 @@ class ChatbotService:
         )
         usage = self._usage(response)
         self._emit(progress, "Checking quotes and sources")
-        result, errors = validate_model_output(
-            response["message"]["content"], remaining
+        result, errors = self._validate(
+            model, response["message"]["content"], remaining
         )
         if errors or result["injection_suspected"]:
             return None, "injection_blocked", usage, timings, prepared
@@ -499,7 +553,7 @@ class ChatbotService:
         usage = self._usage(response)
         content = response["message"]["content"]
         self._emit(progress, "Checking quotes and sources")
-        result, errors = validate_model_output(content, prepared)
+        result, errors = self._validate(model, content, prepared)
 
         if errors:
             raw, _ = parse_output(content)
@@ -531,7 +585,7 @@ class ChatbotService:
             usage = self._usage(response)
             content = response["message"]["content"]
             self._emit(progress, "Checking quotes and sources")
-            result, errors = validate_model_output(content, prepared)
+            result, errors = self._validate(model, content, prepared)
             if errors:
                 return None, "validation_failed", usage, timings, prepared
 
@@ -570,21 +624,53 @@ class ChatbotService:
         resolve_model(self.config, selected_model)
         turns = self.sessions.turns(session_id)
         prior_questions = [turn.question for turn in turns]
+        # Safe to remember: clarifying questions and chat replies hold no policy facts.
+        last_reply = turns[-1].clarifying_question if turns else None
+        if turns and not last_reply:
+            last_reply = (
+                f"You answered a policy question about: {turns[-1].standalone_query}"
+            )
         clarify_question = (
-            turns[-1].clarifying_question
-            if turns and turns[-1].status == "clarify"
-            else None
+            last_reply if turns and turns[-1].status == "clarify" else None
         )
+
+        def refuse(refusal, fallback):
+            return self._chat_reply(
+                selected_model, question, prior_questions, last_reply, fallback, refusal
+            )
 
         timings = {}
         self._emit(
             progress, "Resolving follow-up" if turns else "Understanding your question"
         )
-        standalone_query, rewrite_ms = self._rewrite_query(
-            selected_model, question, prior_questions
+        is_policy, standalone_query, rewrite_ms = self._understand(
+            selected_model, question, prior_questions, last_reply
         )
         if rewrite_ms is not None:
             timings["rewrite_ms"] = rewrite_ms
+
+        if not is_policy:
+            answer = self._chat_reply(
+                selected_model, question, prior_questions, last_reply, CHAT_FALLBACK_MESSAGE
+            )
+            self._store_turn(
+                session_id,
+                question=question,
+                standalone_query="",
+                status="chat",
+                citations=[],
+                model=selected_model,
+                clarifying_question=answer,
+            )
+            return self._base_detail(
+                status="chat",
+                answer=answer,
+                citations=[],
+                model=selected_model,
+                prompt_variant=prompt_variant,
+                retrieval_status="not_needed",
+                timings=timings,
+            )
 
         self._emit(progress, "Searching current policies")
         # A follow-up such as "how many days?" is too vague to search as typed.
@@ -595,7 +681,7 @@ class ChatbotService:
         if retrieval_status == "missing":
             detail = self._base_detail(
                 status="insufficient",
-                answer=FIXED_REFUSAL_MESSAGE,
+                answer=refuse("missing", FIXED_REFUSAL_MESSAGE),
                 citations=[],
                 model=None,
                 prompt_variant=prompt_variant,
@@ -752,7 +838,7 @@ class ChatbotService:
         if status == "insufficient":
             detail = self._base_detail(
                 status="insufficient",
-                answer=NOT_COVERED_MESSAGE,
+                answer=refuse("not_covered", NOT_COVERED_MESSAGE),
                 citations=[],
                 model=selected_model,
                 prompt_variant=prompt_variant,
@@ -778,7 +864,7 @@ class ChatbotService:
             status=status,
             answer=result["answer"],
             citations=citations,
-            sources=source_records(prepared, citations),
+            sources=source_records(prepared, citations, result["citations"]),
             passage_labels=labels,
             model=selected_model,
             prompt_variant=prompt_variant,

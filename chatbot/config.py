@@ -37,7 +37,7 @@ DEFAULT_CONFIG = {
         "keep_alive": "10m",
         "think": False,
         "rewrite_temperature": 0.0,
-        "rewrite_num_predict": 48,
+        "rewrite_num_predict": 120,
     },
     "retrieval": {"mode": "live", "budget": 6000},
     "memory": {"max_turns": 4, "max_sessions": 100, "ttl_minutes": 60},

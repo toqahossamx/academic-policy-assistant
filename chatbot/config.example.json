@@ -47,7 +47,7 @@
     "keep_alive": "10m",
     "think": false,
     "rewrite_temperature": 0.0,
-    "rewrite_num_predict": 48
+    "rewrite_num_predict": 120
   },
   "retrieval": {
     "mode": "live",

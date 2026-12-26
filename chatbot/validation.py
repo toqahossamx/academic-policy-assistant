@@ -26,19 +26,6 @@ _MARKER_RE = re.compile(r"\[(P\d+)\]")
 _MATERIAL_RE = re.compile(r"[A-Za-z0-9]")
 _MARKER_AFTER_STOP_RE = re.compile(r"([.!?])((?:\s*\[P\d+\])+)")
 _ABBREVIATION_RE = re.compile(r"\b(e\.g|i\.e|dr|mr|mrs|ms|prof|vs)\.", re.IGNORECASE)
-# One kind opening sentence may go uncited, but only in these forms: one clause, no rule words.
-_OPENING_RE = re.compile(
-    r"(?:(?:i'm |i am )?(?:so |very |really )?sorry (?:to hear|about|you)\b"
-    r"|that sounds (?:tough|hard|stressful|difficult|rough)\b"
-    r"|i hope you\b|good question\b|thanks for asking\b)[^\n,;:\u2013\u2014]{0,80}",
-    re.IGNORECASE,
-)
-_RULE_WORD_RE = re.compile(
-    r"\b(?:must|need|needs|have to|has to|can|cannot|could|may|might|should|will|won|"
-    r"allowed|required|eligible|entitled|exempt|waived|excused|free|deadline|policy|"
-    r"policies|rule|rules|not|but)\b|n['\u2019]t\b",
-    re.IGNORECASE,
-)
 _NUMBER_WORDS = {
     word: str(value)
     for value, word in enumerate(
@@ -161,7 +148,8 @@ def prepare_passages(passages, budget=None):
     return prepared
 
 
-def source_records(passages, citation_ids):
+def source_records(passages, citation_ids, quotes=()):
+    """`quotes` are the checked {"passage_id", "quote"} citations, if there are any."""
     by_id = {passage["passage_id"]: passage for passage in passages}
     records = []
     for passage_id in citation_ids:
@@ -173,6 +161,11 @@ def source_records(passages, citation_ids):
                     "policy_id": passage["policy_id"],
                     "version": passage["version"],
                     "passage_id": passage["passage_id"],
+                    "quote": " … ".join(
+                        dict.fromkeys(
+                            q["quote"] for q in quotes if q["passage_id"] == passage_id
+                        )
+                    ),
                 }
             )
     return records
@@ -180,12 +173,12 @@ def source_records(passages, citation_ids):
 
 def format_conflict_answer(passages):
     lines = [
-        "Current policies disagree on this point; please confirm with the policy office."
+        "I found current policies that disagree on this, so please check with the "
+        "policy office before you rely on either one:\n"
     ]
     for passage in passages:
         lines.append(
-            f"- {passage['title']} ({passage['policy_id']}, v{passage['version']}, "
-            f"passage {passage['passage_id']}): \"{passage['text']}\""
+            f"- {passage['title']} (version {passage['version']}): \"{passage['text']}\""
         )
     return "\n".join(lines)
 
@@ -231,6 +224,10 @@ def _validate_output_types(data):
     return errors
 
 
+def _label_to_id(passages):
+    return {f"P{i}": passage["passage_id"] for i, passage in enumerate(passages, 1)}
+
+
 def _sentences(answer):
     text = _MARKER_AFTER_STOP_RE.sub(r"\2\1", answer.strip())
     text = _ABBREVIATION_RE.sub(r"\1", text)
@@ -244,22 +241,26 @@ def _numbers(text):
     }
 
 
-def _is_kind_opening(sentence):
-    return bool(
-        _OPENING_RE.fullmatch(sentence.replace("\u2019", "'"))
-        and not _RULE_WORD_RE.search(sentence)
-        and not _numbers(sentence)
+def clean_chat_reply(reply):
+    """Return safe plain text for a reply without sources, or None."""
+    reply = strip_unsafe_text(reply) if isinstance(reply, str) else ""
+    unsafe = (
+        not reply
+        or _numbers(reply)
+        or _MARKER_RE.search(reply)
+        or _MARKDOWN_LINK_RE.search(reply)
+        or _URL_RE.search(reply)
     )
+    return None if unsafe else reply
 
 
 def _validate_markers(answer, passages, citations):
+    """Return errors, and the sentences without a source that still need judging."""
     errors = []
+    uncited = []
     citation_ids = {citation["passage_id"] for citation in citations}
     titles = {passage["passage_id"]: passage["title"] for passage in passages}
-    label_to_id = {
-        f"P{index}": passage["passage_id"]
-        for index, passage in enumerate(passages, 1)
-    }
+    label_to_id = _label_to_id(passages)
     all_markers = _MARKER_RE.findall(answer)
     for marker in all_markers:
         if marker not in label_to_id:
@@ -268,18 +269,18 @@ def _validate_markers(answer, passages, citations):
             errors.append(
                 f"Marker [{marker}] does not map to a verified citation entry."
             )
-    sentences = _sentences(answer)
-    if len(sentences) > 1 and _is_kind_opening(sentences[0]):
-        sentences = sentences[1:]
-    for sentence in sentences:
+    if not all_markers:
+        errors.append("The answer has no [P#] citation marker.")
+    for sentence in _sentences(answer):
         plain = _MARKER_RE.sub("", sentence)
         if not _MATERIAL_RE.search(plain):
             continue
         markers = _MARKER_RE.findall(sentence)
         if not markers:
-            errors.append(
-                f"Material sentence has no [P#] citation marker: {sentence[:80]}"
-            )
+            if _numbers(sentence):
+                errors.append(f"Sentence has a number but no [P#] marker: {sentence[:80]}")
+            else:
+                uncited.append(sentence)
             continue
         cited_ids = {label_to_id.get(marker) for marker in markers}
         evidence = " ".join(
@@ -294,7 +295,7 @@ def _validate_markers(answer, passages, citations):
                 f"Numbers not found in the cited quotes ({', '.join(unsupported)}): "
                 f"{sentence[:80]}"
             )
-    return errors
+    return errors, uncited
 
 
 def validate_output_data(data, passages):
@@ -304,9 +305,12 @@ def validate_output_data(data, passages):
 
     passage_by_id = {passage["passage_id"]: passage for passage in passages}
     valid_ids = set(passage_by_id)
+    # The model sees labels such as P1; everything after this uses real IDs.
+    label_to_id = _label_to_id(passages)
 
     suspect_ids = []
-    for passage_id in data["suspect_passage_ids"]:
+    for label in data["suspect_passage_ids"]:
+        passage_id = label_to_id.get(label, label)
         if passage_id not in valid_ids:
             errors.append(f"Unknown suspect passage ID: {passage_id}")
         elif passage_id not in suspect_ids:
@@ -324,6 +328,8 @@ def validate_output_data(data, passages):
             )
             continue
         passage_id = item.get("passage_id")
+        if isinstance(passage_id, str):
+            passage_id = label_to_id.get(passage_id, passage_id)
         quote = item.get("quote")
         if not isinstance(passage_id, str) or passage_id not in valid_ids:
             errors.append(
@@ -361,13 +367,15 @@ def validate_output_data(data, passages):
                 f"{field_name} must not contain HTML, Markdown links/images, or URLs."
             )
 
+    uncited = []
     if status in ("answer", "partial"):
         if not citations:
             errors.append(f"status '{status}' requires at least one valid citation.")
         if not answer:
             errors.append(f"status '{status}' requires non-empty answer text.")
         elif citations:
-            errors.extend(_validate_markers(answer, passages, citations))
+            marker_errors, uncited = _validate_markers(answer, passages, citations)
+            errors.extend(marker_errors)
     if status == "partial" and not missing:
         errors.append("status 'partial' requires at least one missing item.")
     if status == "clarify":
@@ -394,6 +402,7 @@ def validate_output_data(data, passages):
         "clarifying_question": clarifying_question,
         "injection_suspected": data["injection_suspected"],
         "suspect_passage_ids": suspect_ids,
+        "uncited": uncited,
     }, []
 
 
