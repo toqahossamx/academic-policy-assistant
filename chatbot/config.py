@@ -11,6 +11,7 @@ DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
 EXAMPLE_CONFIG_PATH = Path(__file__).with_name("config.example.json")
 
 PLACEHOLDER_PREFIX = "REPLACE_ME"
+MODEL_PLACEHOLDER = "REPLACE_ME_MODEL"
 
 
 def _merge(base, override):
@@ -59,8 +60,9 @@ def _validate_models(config):
         if tag in seen:
             raise ConfigError(f"Duplicate model tag: {tag}")
         seen.add(tag)
-    if config.get("default_model") not in seen:
-        raise ConfigError("default_model must match one of the configured model tags.")
+    # The placeholder is allowed here so the example file loads; validate_setup rejects it.
+    if config.get("default_model") not in seen | {MODEL_PLACEHOLDER}:
+        raise ConfigError(f"default_model must be one of: {', '.join(sorted(seen))}.")
 
 
 def _validate_auth(config):
@@ -137,8 +139,8 @@ def validate_config(config):
     return config
 
 
-def validate_credentials(config):
-    """Reject empty, placeholder or duplicate login credentials."""
+def validate_setup(config):
+    """Reject settings a new user has not filled in: logins and the default model."""
     _validate_auth(config)
     usernames = set()
     for role in ("student", "admin"):
@@ -155,6 +157,11 @@ def validate_credentials(config):
         if username in usernames:
             raise ConfigError("Student and admin usernames must be different.")
         usernames.add(username)
+    if config["default_model"] == MODEL_PLACEHOLDER:
+        raise ConfigError(
+            "default_model still uses the example placeholder; replace it with the "
+            "model you downloaded, such as qwen3.5:2b."
+        )
     return config
 
 

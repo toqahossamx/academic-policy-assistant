@@ -20,7 +20,7 @@ def request(username):
 
 
 class TestAppHelpers(unittest.TestCase):
-    def test_runtime_config_requires_valid_credentials(self):
+    def test_runtime_config_requires_finished_settings(self):
         with self.assertRaises(ConfigError):
             app.runtime_config(EXAMPLE_CONFIG_PATH)
         with tempfile.TemporaryDirectory() as folder:
@@ -30,16 +30,17 @@ class TestAppHelpers(unittest.TestCase):
             config = example_config()
             config["auth"]["student"]["password"] = "student-secret"
             config["auth"]["admin"]["password"] = "admin-secret"
+            config["default_model"] = "qwen3.5:2b"
             path = Path(folder) / "config.json"
             path.write_text(json.dumps(config), encoding="utf-8")
             loaded = app.runtime_config(path)
-            self.assertEqual(loaded["default_model"], "qwen3.5:9b-q4_K_M")
+            self.assertEqual(loaded["default_model"], "qwen3.5:2b")
 
     def test_load_layout_config_falls_back_to_example(self):
         with tempfile.TemporaryDirectory() as folder:
             missing = Path(folder) / "missing.json"
             config = app.load_layout_config(missing)
-            self.assertEqual(config["default_model"], "qwen3.5:9b-q4_K_M")
+            self.assertEqual(len(config["models"]), 4)
 
     def test_auth_entries(self):
         config = example_config()

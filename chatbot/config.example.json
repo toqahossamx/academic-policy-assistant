@@ -12,7 +12,7 @@
   "models": [
     {
       "tag": "qwen3.5:9b-q4_K_M",
-      "label": "Qwen3.5 9B (Default)"
+      "label": "Qwen3.5 9B"
     },
     {
       "tag": "gemma4:12b-it-qat",
@@ -27,7 +27,7 @@
       "label": "Qwen3.5 2B"
     }
   ],
-  "default_model": "qwen3.5:9b-q4_K_M",
+  "default_model": "REPLACE_ME_MODEL",
   "ollama": {
     "host": "http://127.0.0.1:11434",
     "connect_timeout_s": 3,

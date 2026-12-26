@@ -18,7 +18,7 @@ from chatbot.config import (
     load_config,
     model_tags,
     resolve_model,
-    validate_credentials,
+    validate_setup,
 )
 from chatbot.errors import (
     ConfigError,
@@ -90,7 +90,7 @@ class TestConfig(unittest.TestCase):
                 "qwen3.5:2b",
             ],
         )
-        self.assertEqual(cfg["default_model"], "qwen3.5:9b-q4_K_M")
+        self.assertEqual(cfg["default_model"], "REPLACE_ME_MODEL")
         self.assertEqual(cfg["retrieval"]["budget"], 6000)
         self.assertFalse(cfg["generation"]["think"])
         self.assertEqual(cfg["generation"]["num_ctx"], 8192)
@@ -117,7 +117,6 @@ class TestConfig(unittest.TestCase):
             cfg = load_config(write_config(Path(folder) / "c.json", data))
             self.assertEqual(cfg["memory"]["max_turns"], 4)
             self.assertEqual(cfg["generation"]["num_predict"], 320)
-            self.assertEqual(cfg["default_model"], "qwen3.5:9b-q4_K_M")
 
     def test_invalid_structures_raise(self):
         cases = []
@@ -159,29 +158,34 @@ class TestConfig(unittest.TestCase):
             cfg = load_config(write_config(Path(folder) / "c.json", data))
             self.assertEqual(cfg["generation"]["temperature"], 0)
 
-    def test_credentials_validation(self):
-        cfg = example_dict()
-        with self.assertRaises(ConfigError) as ctx:
-            validate_credentials(cfg)
-        self.assertEqual(ctx.exception.code, "config_invalid")
+    def test_setup_validation(self):
+        def problem(**changes):
+            cfg = example_dict()
+            cfg["auth"]["student"]["password"] = "student-pass"
+            cfg["auth"]["admin"]["password"] = "admin-pass"
+            cfg["default_model"] = "qwen3.5:2b"
+            cfg.update(changes)
+            try:
+                validate_setup(cfg)
+            except ConfigError as exc:
+                return str(exc)
 
-        cfg["auth"]["student"]["password"] = "student-pass"
-        cfg["auth"]["admin"]["password"] = "admin-pass"
-        validate_credentials(cfg)
-
-        empty = example_dict()
-        empty["auth"]["student"]["password"] = " "
-        empty["auth"]["admin"]["password"] = "admin-pass"
-        with self.assertRaises(ConfigError):
-            validate_credentials(empty)
-
-        duplicate = example_dict()
-        duplicate["auth"] = {
+        self.assertIsNone(problem())
+        self.assertIn("placeholder", problem(auth=example_dict()["auth"]))
+        self.assertIn(
+            "model you downloaded",
+            problem(default_model=example_dict()["default_model"]),
+        )
+        blank = {
+            "student": {"username": "student", "password": " "},
+            "admin": {"username": "admin", "password": "b"},
+        }
+        self.assertIn("password is required", problem(auth=blank))
+        same = {
             "student": {"username": "same", "password": "a"},
             "admin": {"username": "same", "password": "b"},
         }
-        with self.assertRaises(ConfigError):
-            validate_credentials(duplicate)
+        self.assertIn("must be different", problem(auth=same))
 
     def test_env_overrides(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -222,7 +226,8 @@ class TestConfig(unittest.TestCase):
         cfg = load_config(EXAMPLE_CONFIG_PATH)
         self.assertEqual(find_model(cfg, "qwen3.5:4b")["label"], "Qwen3.5 4B")
         self.assertIsNone(find_model(cfg, "unknown"))
-        self.assertEqual(resolve_model(cfg), "qwen3.5:9b-q4_K_M")
+        cfg["default_model"] = "qwen3.5:4b"
+        self.assertEqual(resolve_model(cfg), "qwen3.5:4b")
         self.assertEqual(resolve_model(cfg, "qwen3.5:2b"), "qwen3.5:2b")
         with self.assertRaises(UnknownModelError) as ctx:
             resolve_model(cfg, "unknown")
@@ -977,6 +982,7 @@ class TestService(unittest.TestCase):
         config = load_config(EXAMPLE_CONFIG_PATH)
         # The example uses the temporary search, which would open the real library.
         config["retrieval"]["mode"] = "live"
+        config["default_model"] = "qwen3.5:9b-q4_K_M"
         return config
 
     def make_service(self, client, retrieve, config=None, clock=None):

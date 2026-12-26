@@ -7,7 +7,7 @@ os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 import gradio as gr
 from chatbot.chat_view import chat_view
-from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_credentials
+from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_setup
 from chatbot.errors import ConfigError
 from chatbot.experiment_view import generation_experiment_view
 from chatbot.ui_style import CSS, THEME
@@ -25,7 +25,7 @@ Policy Desk is not set up yet: {problem}
 2. Open chatbot/config.json and set both passwords near the top:
      "auth" > "student" > "password"
      "auth" > "admin"   > "password"
-3. Check "default_model" further down. It must be a model you downloaded with Ollama.
+3. Further down, set "default_model" to the model you downloaded with Ollama.
 
 Then start the app again. The README has the full steps."""
 
@@ -39,7 +39,7 @@ def load_layout_config(path=None):
 
 def runtime_config(path=None):
     config = load_config(path)
-    validate_credentials(config)
+    validate_setup(config)
     return config
 
 

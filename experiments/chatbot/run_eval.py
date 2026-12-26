@@ -97,7 +97,7 @@ def score(step, detail, versions):
 
 
 def setups(preset, config):
-    best = config["default_model"]
+    best = model_tags(config)[0]
     return {
         "models": [(tag, "few_shot", "on") for tag in model_tags(config)],
         "prompts": [(best, "few_shot", "on"), (best, "short", "on")],
