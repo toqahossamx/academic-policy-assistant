@@ -61,7 +61,6 @@ from chatbot.validation import (
     normalize_quote,
     parse_output,
     prepare_passages,
-    sanitize_text,
     source_records,
     strip_unsafe_text,
     validate_model_output,
@@ -403,11 +402,11 @@ class TestPrompts(unittest.TestCase):
         self.assertFalse(item["additionalProperties"])
         self.assertEqual(REWRITE_SCHEMA["required"], ["wants", "kind", "query"])
 
-    def test_answer_messages_guardrails(self):
+    def test_answer_messages(self):
         messages = build_answer_messages(
             "How many days?",
             self.passages,
-            variant="guardrails",
+            variant="few_shot",
             prior_user_questions=[
                 "How do I report a missed exam?",
                 " ",
@@ -433,14 +432,11 @@ class TestPrompts(unittest.TestCase):
         self.assertIn("USER QUESTION:\n\nHow many days?", user)
 
     def test_correct_variant_and_few_shot(self):
-        guards = build_answer_messages("Q", self.passages, variant="guardrails")
         short = build_answer_messages("Q", self.passages, variant="short")
         few = build_answer_messages("Q", self.passages, variant="few_shot")
-        self.assertNotEqual(guards[0]["content"], short[0]["content"])
-        self.assertNotEqual(guards[0]["content"], few[0]["content"])
-        self.assertLess(len(short[0]["content"]), len(guards[0]["content"]))
+        self.assertLess(len(short[0]["content"]), len(few[0]["content"]))
         self.assertIn("EXAMPLES", few[0]["content"])
-        self.assertEqual(set(SYSTEM_PROMPTS), {"short", "guardrails", "few_shot"})
+        self.assertEqual(set(SYSTEM_PROMPTS), {"short", "few_shot"})
         with self.assertRaises(ValueError):
             build_answer_messages("Q", self.passages, variant="bogus")
 
@@ -518,7 +514,7 @@ class TestValidation(unittest.TestCase):
         dirty = "A\u200bB\u2060C\ufeff <b>rule</b> \x07 x < 3 and y > 2\nnext"
         clean = strip_unsafe_text(dirty)
         self.assertEqual(clean, "ABC rule  x < 3 and y > 2\nnext")
-        self.assertEqual(sanitize_text("  <i>hi</i>  "), "hi")
+        self.assertEqual(strip_unsafe_text("  <i>hi</i>  "), "hi")
         self.assertEqual(normalize_quote(" a \n\t b  "), "a b")
 
     def test_validate_retrieval_result(self):
@@ -966,20 +962,16 @@ class TestService(unittest.TestCase):
         self.assertIn("POLICY PASSAGES", call["messages"][1]["content"])
         self.assertEqual(retrieve.calls, [("When should I report a missed exam?", 6000)])
 
-    def test_detailed_result_and_usage(self):
-        client = FakeClient(chat_response(sample_output(), eval_count=9, eval_duration=500000))
+    def test_detailed_result(self):
+        client = FakeClient(chat_response(sample_output()))
         retrieve = retrieval_sequence({"status": "found", "passages": [self.p1]})
         service = self.make_service(client, retrieve)
         detail = service.respond("When should I report a missed exam?", "s1")
         self.assertEqual(detail["status"], "answer")
-        self.assertEqual(detail["retrieval_status"], "found")
-        self.assertEqual(detail["retrieval_mode"], "live")
-        self.assertEqual(detail["model"], "qwen3.5:9b-q4_K_M")
-        self.assertEqual(detail["prompt_variant"], "few_shot")
+        self.assertEqual(client.calls[0]["model"], "qwen3.5:9b-q4_K_M")
         self.assertEqual(
             client.calls[0]["messages"][0]["content"], SYSTEM_PROMPTS["few_shot"]
         )
-        self.assertEqual(detail["usage"]["eval_count"], 9)
         self.assertEqual(
             detail["sources"],
             [
@@ -997,9 +989,8 @@ class TestService(unittest.TestCase):
         self.assertEqual(turns[0].question, "When should I report a missed exam?")
         self.assertEqual(turns[0].standalone_query, turns[0].question)
         self.assertEqual(turns[0].status, "answer")
-        self.assertEqual(turns[0].citations, ("EX-01-v1-01",))
-        self.assertEqual(turns[0].model, "qwen3.5:9b-q4_K_M")
-        self.assertNotIn("answer", turns[0].__dict__)
+        # The policy answer itself must never be remembered.
+        self.assertEqual(turns[0].reply, "")
 
     def test_short_circuit_missing_and_retrieval_conflict(self):
         client = FakeClient()
@@ -1012,9 +1003,7 @@ class TestService(unittest.TestCase):
         )
         self.assertEqual(len(client.calls), 0)
         self.assertEqual(detail["status"], "insufficient")
-        self.assertEqual(detail["retrieval_status"], "missing")
         self.assertEqual(detail["reason"], "missing_evidence")
-        self.assertIsNone(detail["model"])
         self.assertEqual(service.sessions.turns("s1")[0].status, "insufficient")
 
         conflict_result = {"status": "conflict", "passages": [self.p1, self.p2]}
@@ -1026,7 +1015,6 @@ class TestService(unittest.TestCase):
         self.assertIn("Exam absence", public2["answer"])
         self.assertIn("Exam clash (version 1)", public2["answer"])
         self.assertEqual(detail2["status"], "conflict")
-        self.assertEqual(detail2["retrieval_status"], "conflict")
         self.assertEqual(len(detail2["sources"]), 2)
         self.assertEqual(len(service2.sessions.turns("s2")), 1)
 
@@ -1066,8 +1054,7 @@ class TestService(unittest.TestCase):
         self.assertEqual(clarify["status"], "clarify")
         self.assertEqual(clarify["answer"], "Which faculty are you in?")
         self.assertEqual(clarify["citations"], [])
-        self.assertEqual(clarify["clarifying_question"], "Which faculty are you in?")
-        self.assertEqual(service.sessions.turns("s2")[0].clarifying_question, "Which faculty are you in?")
+        self.assertEqual(service.sessions.turns("s2")[0].reply, "Which faculty are you in?")
 
         insufficient_out = sample_output(
             status="insufficient",
@@ -1178,7 +1165,6 @@ class TestService(unittest.TestCase):
             self.assertEqual(detail["status"], "insufficient")
             self.assertEqual(detail["answer"], UNVERIFIED_MESSAGE)
             self.assertEqual(detail["reason"], "injection_blocked")
-            self.assertTrue(detail["injection_suspected"])
             self.assertEqual(service.sessions.turns("s2"), [])
 
     def test_errors_not_stored_and_next_turn_clean(self):
@@ -1250,7 +1236,6 @@ class TestService(unittest.TestCase):
             client, retrieval_sequence({"status": "found", "passages": [self.p1]})
         )
         detail = service.respond("Q?", "s1", prompt_variant="short")
-        self.assertEqual(detail["prompt_variant"], "short")
         self.assertEqual(client.calls[0]["messages"][0]["content"], SYSTEM_PROMPTS["short"])
 
     def test_query_rewrite_followup_v2_and_no_old_assistant_answers(self):
@@ -1302,7 +1287,6 @@ class TestService(unittest.TestCase):
         self.assertEqual(len(turns), 2)
         self.assertEqual(turns[1].standalone_query, "How many days to report a missed exam?")
         self.assertEqual(turns[1].status, "answer")
-        self.assertEqual(turns[1].model, "qwen3.5:9b-q4_K_M")
 
     def test_rewrite_fallback_and_clarify_context(self):
         rewrite_fail = ServiceUnavailable("rewrite down")
@@ -1358,7 +1342,7 @@ class TestService(unittest.TestCase):
         store = SessionStore(max_turns=2, max_sessions=2, ttl_minutes=1, clock=clock)
 
         def turn(q):
-            return Turn(q, q, "answer", (), None, "", clock())
+            return Turn(q, q, "answer")
 
         store.append("a", turn("q1"))
         store.append("a", turn("q2"))
@@ -1434,7 +1418,6 @@ class TestService(unittest.TestCase):
             detail = service.respond("When should I report a missed exam?", "s1")
         search.assert_called_once_with("When should I report a missed exam?", 3)
         self.assertEqual(detail["citations"], ["EX-01-v1-01"])
-        self.assertEqual(detail["retrieval_mode"], "sample")
 
         with patch("knowledge.api.candidates", return_value=[]):
             missing = service.answer("What is the tuition fee?", "s2")
@@ -1558,7 +1541,6 @@ class TestService(unittest.TestCase):
         detail = service.respond("Q?", "s1")
         self.assertEqual(detail["status"], "insufficient")
         self.assertEqual(detail["reason"], "injection_blocked")
-        self.assertTrue(detail["injection_suspected"])
         self.assertEqual(detail["citations"], [])
         self.assertEqual(len(client.calls), 1)
         self.assertEqual(service.sessions.turns("s1"), [])
@@ -1574,10 +1556,9 @@ class TestService(unittest.TestCase):
         )
         detail = service.respond("Q?", "s1")
         self.assertEqual(detail["status"], "insufficient")
-        self.assertEqual(detail["reason"], "no_usable_passage")
+        self.assertEqual(detail["reason"], "missing_evidence")
         self.assertEqual(detail["answer"], FIXED_REFUSAL_MESSAGE)
         self.assertEqual(detail["citations"], [])
-        self.assertEqual(detail["model"], None)
         self.assertEqual(client.calls, [])
         turns = service.sessions.turns("s1")
         self.assertEqual(len(turns), 1)
@@ -1586,13 +1567,13 @@ class TestService(unittest.TestCase):
     def test_session_ttl_exact_boundary_expires(self):
         clock = FakeClock()
         below = SessionStore(max_turns=4, max_sessions=100, ttl_minutes=1, clock=clock)
-        below.append("a", Turn("q", "q", "answer", (), None, "", clock()))
+        below.append("a", Turn("q", "q", "answer"))
         clock.value = 59
         self.assertEqual(len(below.turns("a")), 1)
 
         clock2 = FakeClock()
         exact = SessionStore(max_turns=4, max_sessions=100, ttl_minutes=1, clock=clock2)
-        exact.append("b", Turn("q", "q", "answer", (), None, "", clock2()))
+        exact.append("b", Turn("q", "q", "answer"))
         clock2.value = 60
         self.assertEqual(exact.turns("b"), [])
 

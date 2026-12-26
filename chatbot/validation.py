@@ -60,9 +60,6 @@ def normalize_quote(text):
     return re.sub(r"\s+", " ", text).strip()
 
 
-sanitize_text = strip_unsafe_text
-
-
 def _clean_passage(passage):
     if not isinstance(passage, dict):
         raise RetrievalUnavailable("Retrieval returned a non-object passage.")
@@ -224,7 +221,7 @@ def _validate_output_types(data):
     return errors
 
 
-def _label_to_id(passages):
+def label_to_id(passages):
     return {f"P{i}": passage["passage_id"] for i, passage in enumerate(passages, 1)}
 
 
@@ -260,12 +257,12 @@ def _validate_markers(answer, passages, citations):
     uncited = []
     citation_ids = {citation["passage_id"] for citation in citations}
     titles = {passage["passage_id"]: passage["title"] for passage in passages}
-    label_to_id = _label_to_id(passages)
+    ids = label_to_id(passages)
     all_markers = _MARKER_RE.findall(answer)
     for marker in all_markers:
-        if marker not in label_to_id:
+        if marker not in ids:
             errors.append(f"Unknown passage marker [{marker}].")
-        elif label_to_id[marker] not in citation_ids:
+        elif ids[marker] not in citation_ids:
             errors.append(
                 f"Marker [{marker}] does not map to a verified citation entry."
             )
@@ -282,7 +279,7 @@ def _validate_markers(answer, passages, citations):
             else:
                 uncited.append(sentence)
             continue
-        cited_ids = {label_to_id.get(marker) for marker in markers}
+        cited_ids = {ids.get(marker) for marker in markers}
         evidence = " ".join(
             [titles[passage_id] for passage_id in cited_ids if passage_id]
             + [c["quote"] for c in citations if c["passage_id"] in cited_ids]
@@ -306,11 +303,11 @@ def validate_output_data(data, passages):
     passage_by_id = {passage["passage_id"]: passage for passage in passages}
     valid_ids = set(passage_by_id)
     # The model sees labels such as P1; everything after this uses real IDs.
-    label_to_id = _label_to_id(passages)
+    ids = label_to_id(passages)
 
     suspect_ids = []
     for label in data["suspect_passage_ids"]:
-        passage_id = label_to_id.get(label, label)
+        passage_id = ids.get(label, label)
         if passage_id not in valid_ids:
             errors.append(f"Unknown suspect passage ID: {passage_id}")
         elif passage_id not in suspect_ids:
@@ -329,7 +326,7 @@ def validate_output_data(data, passages):
             continue
         passage_id = item.get("passage_id")
         if isinstance(passage_id, str):
-            passage_id = label_to_id.get(passage_id, passage_id)
+            passage_id = ids.get(passage_id, passage_id)
         quote = item.get("quote")
         if not isinstance(passage_id, str) or passage_id not in valid_ids:
             errors.append(

@@ -177,9 +177,8 @@ retrieve(standalone_query, budget=6000)
   - Concise (target ≤120 words), plain text, no HTML/links.
 - Prompt variants evaluated (same schema and retrieval for fairness):
   1. `short` — evidence-only minimal instruction.
-  2. `guardrails` — full rules above.
-  3. `few_shot` — guardrails + 2–3 worked examples (production default; 2B needs the marker example to pass validation).
-- Default prompt is `few_shot` after testing showed Qwen 2B omitted `[P#]` markers with `guardrails` and all four models answered the sample question correctly with `few_shot`.
+  2. `few_shot` — full rules above + worked examples (production default; 2B needs the marker example to pass validation).
+- Default prompt is `few_shot` after testing showed Qwen 2B omitted `[P#]` markers with the rules alone and all four models answered the sample question correctly with `few_shot`.
 
 ---
 
@@ -260,7 +259,7 @@ retrieve(standalone_query, budget=6000)
 
 - Server-owned in-memory dictionary keyed by `session_id`, protected by `threading.Lock`; do not hold lock during slow network/LLM calls.
 - Bounds: last **4 turns**, max **100 sessions**, idle TTL **60 minutes**; prune expired/overflow entries.
-- Per-turn stored fields: original user question, standalone query, status, citations, model, clarifying question (when status=`clarify`), timestamp. **Never store old assistant answer text** for prompt reuse.
+- Per-turn stored fields: original user question, standalone query, status, and the reply only when it was a chat reply or clarifying question. **Never store policy answers** for prompt reuse.
 - Store completed outcomes only: `answer`, `partial`, `clarify`, `insufficient`, `conflict`. Never store service failures or turns still invalid after repair.
 - UI transcript displays normal messages; only server memory feeds prompts.
 
@@ -322,7 +321,7 @@ Top-level tabs:
 
 - Presets:
   1. **Model comparison** — all 3 models with default prompt (`few_shot`) and memory (`window+rewrite`).
-  2. **Prompt comparison** — `short`, `guardrails`, `few_shot` on default model.
+  2. **Prompt comparison** — `short`, `few_shot` on default model.
   3. **Memory comparison** — `none`, `window-only`, `window+rewrite` on default model.
   4. **Single run** — choose one model, prompt variant, memory mode.
 - Runs offline evaluation harness (or equivalent callable) on fixture library with progress indicator; displays summary table with metrics and warns/sample-labels if applicable; produces downloadable CSV; can cancel previous run.
@@ -399,8 +398,8 @@ Top-level tabs:
 
 ### Staged experiment matrix
 
-1. **Model comparison:** all 3 models × `guardrails` × `window+rewrite` × 30 questions + 8 conversations.
-2. **Prompt comparison:** default model × `short` / `guardrails` / `few_shot` × `window+rewrite` on 30 questions + conversations.
+1. **Model comparison:** all models × `few_shot` × `window+rewrite` × 30 questions + 8 conversations.
+2. **Prompt comparison:** default model × `short` / `few_shot` × `window+rewrite` on 30 questions + conversations.
 3. **Memory comparison:** default model × `none` / `window-only` / `window+rewrite` × conversations (and relevant questions), same retrieval path where comparable (rewrite differences documented).
 4. **Spot checks:** winning prompt/memory variants on the other two models (e.g., 10-question subset) if time allows.
 - Each item: **3 runs**, seeds `42`, `43`, `44`, temperature 0.1; average within question before aggregate; repeats are not independent sample size.

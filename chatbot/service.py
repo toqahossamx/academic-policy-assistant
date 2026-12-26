@@ -30,6 +30,7 @@ from .prompts import (
 from .validation import (
     clean_chat_reply,
     format_conflict_answer,
+    label_to_id,
     parse_output,
     prepare_passages,
     source_records,
@@ -54,25 +55,15 @@ CHAT_FALLBACK_MESSAGE = (
     "I can help with questions about university policies, such as exams, fees or "
     "attendance. What would you like to know?"
 )
-USAGE_FIELDS = (
-    "prompt_eval_count",
-    "eval_count",
-    "prompt_eval_duration",
-    "eval_duration",
-    "load_duration",
-    "total_duration",
-)
-
 
 @dataclass(frozen=True)
 class Turn:
     question: str
     standalone_query: str
     status: str
-    citations: tuple
-    model: str | None
-    clarifying_question: str
-    timestamp: float
+    # Only chat replies and clarifying questions. Policy answers are never kept,
+    # so an outdated rule cannot come back from memory.
+    reply: str = ""
 
 
 class SessionStore:
@@ -156,9 +147,6 @@ class SessionStore:
     def clear(self, session_id):
         with self._lock:
             self._sessions.pop(session_id, None)
-
-    def now(self):
-        return self._clock()
 
     def count(self):
         with self._lock:
@@ -312,20 +300,13 @@ class ChatbotService:
             raise OllamaUnavailable("Ollama returned a response without text.")
         return response
 
-    @staticmethod
-    def _usage(response):
-        return {
-            key: response[key] for key in USAGE_FIELDS if key in response
-        }
-
     def _understand(self, model, question, prior_questions, last_reply):
-        """Return (is_policy, search query, ms). A failure means: search as typed."""
+        """Return (is_policy, search query). A failure means: search as typed."""
         timeout = getattr(
             self.client,
             "rewrite_timeout_s",
             self.config["ollama"]["rewrite_timeout_s"],
         )
-        start = time.perf_counter()
         try:
             response = self._chat(
                 model,
@@ -341,9 +322,9 @@ class ChatbotService:
             query = parsed["query"].strip()
             if is_policy and not query:
                 raise ValueError("empty query")
-            return is_policy, query, round((time.perf_counter() - start) * 1000, 2)
+            return is_policy, query if is_policy else ""
         except Exception:
-            return True, question, None
+            return True, question
 
     def _chat_reply(self, model, question, prior_questions, last_reply, fallback, refusal=None):
         """Let the model word a reply that contains no policy facts."""
@@ -398,212 +379,60 @@ class ChatbotService:
             pass
 
     @staticmethod
-    def _labels(passages):
-        return {
-            f"P{index}": passage["passage_id"]
-            for index, passage in enumerate(passages, 1)
-        }
-
-    def _base_detail(
-        self,
-        *,
-        status,
-        answer,
-        citations,
-        model=None,
-        prompt_variant="few_shot",
-        retrieval_status="found",
-        missing=(),
-        clarifying_question="",
-        reason=None,
-        injection_suspected=False,
-        usage=None,
-        timings=None,
-        sources=None,
-        passage_labels=None,
+    def _detail(
+        status, answer, *, passages=(), citations=(), quotes=(), missing=(), reason=None
     ):
         return {
             "status": status,
-            "retrieval_status": retrieval_status,
-            "retrieval_mode": self.retrieval_mode,
             "answer": answer,
             "citations": list(citations),
-            "sources": list(sources or []),
-            "passage_labels": dict(passage_labels or {}),
+            "sources": source_records(passages, citations, quotes),
+            "passage_labels": label_to_id(passages),
             "missing": list(missing),
-            "clarifying_question": clarifying_question,
-            "model": model,
-            "prompt_variant": prompt_variant,
-            "usage": dict(usage or {}),
-            "timings": dict(timings or {}),
             "reason": reason,
-            "injection_suspected": bool(injection_suspected),
         }
 
-    def _store_turn(
-        self,
-        session_id,
-        *,
-        question,
-        standalone_query,
-        status,
-        citations,
-        model,
-        clarifying_question="",
-    ):
-        self.sessions.append(
-            session_id,
-            Turn(
-                question=question,
-                standalone_query=standalone_query,
-                status=status,
-                citations=tuple(citations),
-                model=model,
-                clarifying_question=clarifying_question,
-                timestamp=self.sessions.now(),
-            ),
-        )
+    def _generate(self, model, passages, ask, progress):
+        """Return (checked result, failure reason, passages used).
 
-    def _run_injection_retry(
-        self,
-        *,
-        model,
-        question,
-        prepared,
-        suspects,
-        prior_questions,
-        clarify_question,
-        prompt_variant,
-        usage,
-        timings,
-        progress=None,
-    ):
-        valid_ids = {passage["passage_id"] for passage in prepared}
-        labels = self._labels(prepared)
-        clean_suspects = []
-        for suspect in suspects:
-            suspect = labels.get(suspect, suspect) if isinstance(suspect, str) else None
-            if (
-                isinstance(suspect, str)
-                and suspect in valid_ids
-                and suspect not in clean_suspects
-            ):
-                clean_suspects.append(suspect)
-        if not clean_suspects:
-            return None, "injection_blocked", usage, timings, prepared
-        remaining = [
-            passage
-            for passage in prepared
-            if passage["passage_id"] not in set(clean_suspects)
-        ]
-        if not remaining:
-            return None, "injection_blocked", usage, timings, prepared
-        retry_messages = build_answer_messages(
-            question,
-            remaining,
-            variant=prompt_variant,
-            prior_user_questions=prior_questions,
-            clarifying_question=clarify_question,
-        )
-        start = time.perf_counter()
-        response = self._chat(
-            model,
-            retry_messages,
-            format_schema=OUTPUT_SCHEMA,
-            options=self._generation_options(rewrite=False),
-        )
-        timings["injection_retry_ms"] = round(
-            (time.perf_counter() - start) * 1000, 2
-        )
-        usage = self._usage(response)
-        self._emit(progress, "Checking quotes and sources")
-        result, errors = self._validate(
-            model, response["message"]["content"], remaining
-        )
-        if errors or result["injection_suspected"]:
-            return None, "injection_blocked", usage, timings, prepared
-        return result, None, usage, timings, remaining
+        `ask(passages)` builds the prompt. A failed check gets one repair, and passages
+        that try to give the model instructions are dropped for one more attempt.
+        """
 
-    def _generate_validated(
-        self,
-        *,
-        model,
-        question,
-        prepared,
-        prior_questions,
-        clarify_question,
-        prompt_variant,
-        progress=None,
-    ):
-        messages = build_answer_messages(
-            question,
-            prepared,
-            variant=prompt_variant,
-            prior_user_questions=prior_questions,
-            clarifying_question=clarify_question,
-        )
-        start = time.perf_counter()
-        response = self._chat(
-            model,
-            messages,
-            format_schema=OUTPUT_SCHEMA,
-            options=self._generation_options(rewrite=False),
-        )
-        timings = {"chat_ms": round((time.perf_counter() - start) * 1000, 2)}
-        usage = self._usage(response)
-        content = response["message"]["content"]
-        self._emit(progress, "Checking quotes and sources")
-        result, errors = self._validate(model, content, prepared)
-
-        if errors:
-            raw, _ = parse_output(content)
-            if isinstance(raw, dict) and raw.get("injection_suspected") is True:
-                suspects = raw.get("suspect_passage_ids")
-                return self._run_injection_retry(
-                    model=model,
-                    question=question,
-                    prepared=prepared,
-                    suspects=suspects if isinstance(suspects, list) else [],
-                    prior_questions=prior_questions,
-                    clarify_question=clarify_question,
-                    prompt_variant=prompt_variant,
-                    usage=usage,
-                    timings=timings,
-                    progress=progress,
-                )
-            repair_messages = build_repair_messages(messages, content, errors)
-            start = time.perf_counter()
+        def attempt(messages, passages):
             response = self._chat(
                 model,
-                repair_messages,
+                messages,
                 format_schema=OUTPUT_SCHEMA,
-                options=self._generation_options(rewrite=False),
+                options=self._generation_options(),
             )
-            timings["repair_ms"] = round(
-                (time.perf_counter() - start) * 1000, 2
-            )
-            usage = self._usage(response)
-            content = response["message"]["content"]
             self._emit(progress, "Checking quotes and sources")
-            result, errors = self._validate(model, content, prepared)
-            if errors:
-                return None, "validation_failed", usage, timings, prepared
+            content = response["message"]["content"]
+            raw, _ = parse_output(content)
+            suspicious = bool(raw) and raw.get("injection_suspected") is True
+            result, errors = self._validate(model, content, passages)
+            return content, raw, suspicious, result, errors
 
-        if result["injection_suspected"]:
-            return self._run_injection_retry(
-                model=model,
-                question=question,
-                prepared=prepared,
-                suspects=result["suspect_passage_ids"],
-                prior_questions=prior_questions,
-                clarify_question=clarify_question,
-                prompt_variant=prompt_variant,
-                usage=usage,
-                timings=timings,
-                progress=progress,
-            )
+        messages = ask(passages)
+        content, raw, suspicious, result, errors = attempt(messages, passages)
+        if errors and not suspicious:
+            messages = build_repair_messages(messages, content, errors)
+            content, raw, suspicious, result, errors = attempt(messages, passages)
+        if not suspicious:
+            return result, "validation_failed" if errors else None, passages
 
-        return result, None, usage, timings, prepared
+        suspects = raw.get("suspect_passage_ids")
+        suspects = suspects if isinstance(suspects, list) else []
+        safe = [
+            passage
+            for label, passage in zip(label_to_id(passages), passages)
+            if label not in suspects and passage["passage_id"] not in suspects
+        ]
+        if safe and len(safe) < len(passages):
+            *_, suspicious, result, errors = attempt(ask(safe), safe)
+            if not errors and not suspicious:
+                return result, None, safe
+        return None, "injection_blocked", passages
 
     def respond(
         self, question, session_id, *, prompt_variant="few_shot", progress=None
@@ -618,270 +447,91 @@ class ChatbotService:
             )
 
     def _respond_locked(self, question, session_id, prompt_variant, progress=None):
-        selected_model = (
-            self.sessions.model(session_id) or self.config["default_model"]
-        )
-        resolve_model(self.config, selected_model)
+        model = self.sessions.model(session_id) or self.config["default_model"]
+        resolve_model(self.config, model)
         turns = self.sessions.turns(session_id)
-        prior_questions = [turn.question for turn in turns]
-        # Safe to remember: clarifying questions and chat replies hold no policy facts.
-        last_reply = turns[-1].clarifying_question if turns else None
-        if turns and not last_reply:
-            last_reply = (
-                f"You answered a policy question about: {turns[-1].standalone_query}"
-            )
-        clarify_question = (
-            last_reply if turns and turns[-1].status == "clarify" else None
+        last = turns[-1] if turns else None
+        earlier = [turn.question for turn in turns]
+        context = last and (
+            last.reply
+            or f"You answered a policy question about: {last.standalone_query}"
         )
 
-        def refuse(refusal, fallback):
-            return self._chat_reply(
-                selected_model, question, prior_questions, last_reply, fallback, refusal
-            )
-
-        timings = {}
+        # 1. Is this a policy question, and what should we search for?
         self._emit(
             progress, "Resolving follow-up" if turns else "Understanding your question"
         )
-        is_policy, standalone_query, rewrite_ms = self._understand(
-            selected_model, question, prior_questions, last_reply
-        )
-        if rewrite_ms is not None:
-            timings["rewrite_ms"] = rewrite_ms
+        is_policy, query = self._understand(model, question, earlier, context)
+
+        def finish(status, answer, **extra):
+            """Remember the turn and return the reply."""
+            reply = answer if status in ("chat", "clarify") else ""
+            self.sessions.append(session_id, Turn(question, query, status, reply))
+            return self._detail(status, answer, **extra)
+
+        def talk(fallback, refusal=None):
+            return self._chat_reply(
+                model, question, earlier, context, fallback, refusal
+            )
+
+        def disagree(passages):
+            ids = list(dict.fromkeys(p["passage_id"] for p in passages))
+            return finish(
+                "conflict",
+                format_conflict_answer(passages),
+                passages=passages,
+                citations=ids,
+            )
 
         if not is_policy:
-            answer = self._chat_reply(
-                selected_model, question, prior_questions, last_reply, CHAT_FALLBACK_MESSAGE
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query="",
-                status="chat",
-                citations=[],
-                model=selected_model,
-                clarifying_question=answer,
-            )
-            return self._base_detail(
-                status="chat",
-                answer=answer,
-                citations=[],
-                model=selected_model,
-                prompt_variant=prompt_variant,
-                retrieval_status="not_needed",
-                timings=timings,
-            )
+            return finish("chat", talk(CHAT_FALLBACK_MESSAGE))
 
+        # 2. Find the policies.
         self._emit(progress, "Searching current policies")
         # A follow-up such as "how many days?" is too vague to search as typed.
-        queries = [standalone_query] if turns else [standalone_query, question]
-        retrieval = self._search(queries)
-        retrieval_status = retrieval["status"]
+        found = self._search([query] if turns else [query, question])
+        if found["status"] == "conflict":
+            return disagree(prepare_passages(found["passages"]))
+        passages = prepare_passages(found["passages"], budget=self.budget)
+        if not passages:
+            answer = talk(FIXED_REFUSAL_MESSAGE, "missing")
+            return finish("insufficient", answer, reason="missing_evidence")
 
-        if retrieval_status == "missing":
-            detail = self._base_detail(
-                status="insufficient",
-                answer=refuse("missing", FIXED_REFUSAL_MESSAGE),
-                citations=[],
-                model=None,
-                prompt_variant=prompt_variant,
-                retrieval_status="missing",
-                reason="missing_evidence",
-                timings=timings,
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query=standalone_query,
-                status="insufficient",
-                citations=[],
-                model=None,
-            )
-            return detail
-
-        if retrieval_status == "conflict":
-            passages = prepare_passages(retrieval["passages"], budget=None)
-            citation_ids = []
-            for passage in passages:
-                if passage["passage_id"] not in citation_ids:
-                    citation_ids.append(passage["passage_id"])
-            detail = self._base_detail(
-                status="conflict",
-                answer=format_conflict_answer(passages),
-                citations=citation_ids,
-                sources=source_records(passages, citation_ids),
-                passage_labels=self._labels(passages),
-                model=None,
-                prompt_variant=prompt_variant,
-                retrieval_status="conflict",
-                timings=timings,
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query=standalone_query,
-                status="conflict",
-                citations=citation_ids,
-                model=None,
-            )
-            return detail
-
-        prepared = prepare_passages(retrieval["passages"], budget=self.budget)
-        if not prepared:
-            detail = self._base_detail(
-                status="insufficient",
-                answer=FIXED_REFUSAL_MESSAGE,
-                citations=[],
-                model=None,
-                prompt_variant=prompt_variant,
-                retrieval_status="found",
-                reason="no_usable_passage",
-                timings=timings,
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query=standalone_query,
-                status="insufficient",
-                citations=[],
-                model=None,
-            )
-            return detail
-
+        # 3. Write an answer from them and check it.
         self._emit(progress, "Drafting answer")
-        result, failure, usage, chat_timings, prepared = self._generate_validated(
-            model=selected_model,
-            question=question,
-            prepared=prepared,
-            prior_questions=prior_questions,
-            clarify_question=clarify_question,
-            prompt_variant=prompt_variant,
-            progress=progress,
-        )
-        timings.update(chat_timings)
 
+        def ask(passages):
+            return build_answer_messages(
+                question,
+                passages,
+                variant=prompt_variant,
+                prior_user_questions=earlier,
+                clarifying_question=(
+                    last.reply if last and last.status == "clarify" else None
+                ),
+            )
+
+        result, failure, passages = self._generate(model, passages, ask, progress)
         if failure:
-            detail = self._base_detail(
-                status="insufficient",
-                answer=UNVERIFIED_MESSAGE,
-                citations=[],
-                model=selected_model,
-                prompt_variant=prompt_variant,
-                retrieval_status="found",
-                reason=failure,
-                injection_suspected=(failure == "injection_blocked"),
-                usage=usage,
-                timings=timings,
-                passage_labels=self._labels(prepared),
-            )
-            return detail
-
+            # Not remembered, so a failed attempt cannot confuse the next question.
+            return self._detail("insufficient", UNVERIFIED_MESSAGE, reason=failure)
         status = result["status"]
-        by_id = {passage["passage_id"]: passage for passage in prepared}
-        labels = self._labels(prepared)
-
         if status == "conflict":
-            conflict_passages = [
-                by_id[passage_id]
-                for passage_id in result["citation_ids"]
-                if passage_id in by_id
-            ]
-            answer = format_conflict_answer(conflict_passages)
-            citations = list(result["citation_ids"])
-            detail = self._base_detail(
-                status="conflict",
-                answer=answer,
-                citations=citations,
-                sources=source_records(prepared, citations),
-                passage_labels=labels,
-                model=selected_model,
-                prompt_variant=prompt_variant,
-                retrieval_status="found",
-                usage=usage,
-                timings=timings,
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query=standalone_query,
-                status="conflict",
-                citations=citations,
-                model=selected_model,
-            )
-            return detail
-
+            by_id = {passage["passage_id"]: passage for passage in passages}
+            return disagree([by_id[id_] for id_ in result["citation_ids"]])
         if status == "clarify":
-            answer = result["clarifying_question"]
-            detail = self._base_detail(
-                status="clarify",
-                answer=answer,
-                citations=[],
-                model=selected_model,
-                prompt_variant=prompt_variant,
-                retrieval_status="found",
-                clarifying_question=answer,
-                usage=usage,
-                timings=timings,
-                passage_labels=labels,
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query=standalone_query,
-                status="clarify",
-                citations=[],
-                model=selected_model,
-                clarifying_question=answer,
-            )
-            return detail
-
+            return finish("clarify", result["clarifying_question"])
         if status == "insufficient":
-            detail = self._base_detail(
-                status="insufficient",
-                answer=refuse("not_covered", NOT_COVERED_MESSAGE),
-                citations=[],
-                model=selected_model,
-                prompt_variant=prompt_variant,
-                retrieval_status="found",
-                missing=result["missing"],
-                reason="model_insufficient",
-                usage=usage,
-                timings=timings,
-                passage_labels=labels,
-            )
-            self._store_turn(
-                session_id,
-                question=question,
-                standalone_query=standalone_query,
-                status="insufficient",
-                citations=[],
-                model=selected_model,
-            )
-            return detail
-
-        citations = list(result["citation_ids"])
-        detail = self._base_detail(
-            status=status,
-            answer=result["answer"],
-            citations=citations,
-            sources=source_records(prepared, citations, result["citations"]),
-            passage_labels=labels,
-            model=selected_model,
-            prompt_variant=prompt_variant,
-            retrieval_status="found",
+            answer = talk(NOT_COVERED_MESSAGE, "not_covered")
+            return finish("insufficient", answer, reason="model_insufficient")
+        return finish(
+            status,
+            result["answer"],
+            passages=passages,
+            citations=result["citation_ids"],
+            quotes=result["citations"],
             missing=result["missing"],
-            usage=usage,
-            timings=timings,
         )
-        self._store_turn(
-            session_id,
-            question=question,
-            standalone_query=standalone_query,
-            status=status,
-            citations=citations,
-            model=selected_model,
-        )
-        return detail
 
 
 _default_service = None

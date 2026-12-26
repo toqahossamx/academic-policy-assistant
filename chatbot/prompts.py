@@ -3,7 +3,7 @@
 import json
 
 STATUS_VALUES = ("answer", "partial", "clarify", "insufficient", "conflict")
-PROMPT_VARIANTS = ("short", "guardrails", "few_shot")
+PROMPT_VARIANTS = ("short", "few_shot")
 # Random IDs are left out: they add noise that changes the model's answers.
 PASSAGE_FIELDS = ("title", "category", "version", "text")
 
@@ -156,7 +156,6 @@ EXAMPLES (illustrative format only; these are NOT policy evidence and must not b
 
 SYSTEM_PROMPTS = {
     "short": SHORT_SYSTEM,
-    "guardrails": GUARDRAIL_RULES,
     "few_shot": GUARDRAIL_RULES + "\n" + FEW_SHOT_EXAMPLES,
 }
 
@@ -175,7 +174,7 @@ def build_answer_messages(
     question,
     passages,
     *,
-    variant="guardrails",
+    variant="few_shot",
     prior_user_questions=(),
     clarifying_question=None,
 ):

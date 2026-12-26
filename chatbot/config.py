@@ -10,39 +10,6 @@ from .errors import ConfigError, UnknownModelError
 DEFAULT_CONFIG_PATH = Path(__file__).with_name("config.json")
 EXAMPLE_CONFIG_PATH = Path(__file__).with_name("config.example.json")
 
-DEFAULT_CONFIG = {
-    "models": [
-        {
-            "tag": "qwen3.5:9b-q4_K_M",
-            "label": "Qwen3.5 9B (Default)",
-            "size_gb": 6.6,
-        },
-        {"tag": "gemma4:12b-it-qat", "label": "Gemma 4 12B QAT", "size_gb": 7.2},
-        {"tag": "qwen3.5:4b", "label": "Qwen3.5 4B", "size_gb": 4.0},
-        {"tag": "qwen3.5:2b", "label": "Qwen3.5 2B", "size_gb": 3.1},
-    ],
-    "default_model": "qwen3.5:9b-q4_K_M",
-    "ollama": {
-        "host": "http://127.0.0.1:11434",
-        "connect_timeout_s": 3,
-        "rewrite_timeout_s": 30,
-        "chat_timeout_s": 180,
-    },
-    "generation": {
-        "temperature": 0.1,
-        "top_p": 0.9,
-        "seed": 42,
-        "num_predict": 320,
-        "num_ctx": 8192,
-        "keep_alive": "10m",
-        "think": False,
-        "rewrite_temperature": 0.0,
-        "rewrite_num_predict": 120,
-    },
-    "retrieval": {"mode": "live", "budget": 6000},
-    "memory": {"max_turns": 4, "max_sessions": 100, "ttl_minutes": 60},
-}
-
 PLACEHOLDER_PREFIX = "REPLACE_ME"
 
 
@@ -214,7 +181,10 @@ def load_config(path=None):
     if not isinstance(raw, dict):
         raise ConfigError("Config file must contain a JSON object.")
 
-    config = _merge(DEFAULT_CONFIG, raw)
+    # The example file holds the defaults, but its placeholder logins must not be used.
+    defaults = json.loads(EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8"))
+    del defaults["auth"]
+    config = _merge(defaults, raw)
 
     host_override = os.environ.get("OLLAMA_HOST")
     if host_override:
@@ -228,10 +198,6 @@ def load_config(path=None):
 
 def model_tags(config):
     return [entry["tag"] for entry in config["models"]]
-
-
-def model_entries(config):
-    return list(config["models"])
 
 
 def find_model(config, tag):
