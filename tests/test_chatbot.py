@@ -2,7 +2,6 @@ import csv
 import io
 import json
 import os
-import socket
 import tempfile
 import threading
 import time
@@ -51,10 +50,10 @@ from chatbot.service import (
     ChatbotService,
     SessionStore,
     Turn,
-    answer as service_answer,
-    clear_session as service_clear_session,
-    set_model as service_set_model,
 )
+from chatbot.service import answer as service_answer
+from chatbot.service import clear_session as service_clear_session
+from chatbot.service import set_model as service_set_model
 from chatbot.validation import (
     clean_chat_reply,
     format_conflict_answer,
@@ -277,7 +276,9 @@ class TestOllamaClient(unittest.TestCase):
         calls = []
 
         def fake_urlopen(request, timeout):
-            calls.append((request.get_method(), request.full_url, timeout, request.data))
+            calls.append(
+                (request.get_method(), request.full_url, timeout, request.data)
+            )
             return io.BytesIO(b"{}")
 
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
@@ -304,9 +305,7 @@ class TestOllamaClient(unittest.TestCase):
 
         with patch("urllib.request.urlopen", side_effect=fail):
             with self.assertRaises(ModelNotInstalled) as ctx:
-                self.client.chat(
-                    "qwen3.5:4b", [{"role": "user", "content": "hi"}]
-                )
+                self.client.chat("qwen3.5:4b", [{"role": "user", "content": "hi"}])
         self.assertEqual(ctx.exception.code, "model_not_installed")
         self.assertIn("ollama pull qwen3.5:4b", str(ctx.exception))
         self.assertEqual(ctx.exception.model, "qwen3.5:4b")
@@ -314,7 +313,11 @@ class TestOllamaClient(unittest.TestCase):
     def test_http_error_maps_to_ollama_unavailable(self):
         def fail(request, timeout):
             raise urllib.error.HTTPError(
-                request.full_url, 500, "Server Error", {}, io.BytesIO(b'{"error":"boom"}')
+                request.full_url,
+                500,
+                "Server Error",
+                {},
+                io.BytesIO(b'{"error":"boom"}'),
             )
 
         with patch("urllib.request.urlopen", side_effect=fail):
@@ -327,7 +330,7 @@ class TestOllamaClient(unittest.TestCase):
         for error in (
             urllib.error.URLError("connection refused"),
             TimeoutError("timed out"),
-            socket.timeout("timed out"),
+            TimeoutError("timed out"),
         ):
             with self.subTest(error=type(error).__name__):
                 with patch("urllib.request.urlopen", side_effect=error):
@@ -336,15 +339,14 @@ class TestOllamaClient(unittest.TestCase):
                 self.assertEqual(ctx.exception.code, "ollama_unavailable")
 
     def test_invalid_json_and_bad_chat_shape(self):
-        with patch(
-            "urllib.request.urlopen", return_value=io.BytesIO(b"not-json")
-        ):
+        with patch("urllib.request.urlopen", return_value=io.BytesIO(b"not-json")):
             with self.assertRaises(OllamaUnavailable):
                 self.client.tags()
 
         for body in (b"{}", b'{"message": {}}', b'{"message": {"content": 5}}'):
-            with self.subTest(body=body), patch(
-                "urllib.request.urlopen", return_value=io.BytesIO(body)
+            with (
+                self.subTest(body=body),
+                patch("urllib.request.urlopen", return_value=io.BytesIO(body)),
             ):
                 with self.assertRaises(OllamaUnavailable):
                     self.client.chat("qwen3.5:4b", [])
@@ -461,7 +463,9 @@ class TestPrompts(unittest.TestCase):
             base, '{"status":"answer"}', ["bad quote", "unknown passage"]
         )
         self.assertEqual(len(repaired), 4)
-        self.assertEqual([m["role"] for m in repaired], ["system", "user", "assistant", "user"])
+        self.assertEqual(
+            [m["role"] for m in repaired], ["system", "user", "assistant", "user"]
+        )
         self.assertEqual(repaired[2]["content"], '{"status":"answer"}')
         self.assertIn("bad quote", repaired[3]["content"])
         self.assertIn("unknown passage", repaired[3]["content"])
@@ -469,7 +473,14 @@ class TestPrompts(unittest.TestCase):
         self.assertEqual(base, build_answer_messages("Q", self.passages))
 
 
-def sample_passage(pid="EX-01-v1-01", policy_id="EX-01", version=1, title="Exam absence", text="Report a medical absence within 3 days of the exam.", category="Exams"):
+def sample_passage(
+    pid="EX-01-v1-01",
+    policy_id="EX-01",
+    version=1,
+    title="Exam absence",
+    text="Report a medical absence within 3 days of the exam.",
+    category="Exams",
+):
     return {
         "policy_id": policy_id,
         "version": version,
@@ -546,7 +557,10 @@ class TestValidation(unittest.TestCase):
             {"status": "found", "passages": [{**self.p1, "passage_id": 5}]},
         ]
         for case in bad_cases:
-            with self.subTest(case=case), self.assertRaises(RetrievalUnavailable) as ctx:
+            with (
+                self.subTest(case=case),
+                self.assertRaises(RetrievalUnavailable) as ctx,
+            ):
                 validate_retrieval_result(case)
             self.assertEqual(ctx.exception.code, "retrieval_unavailable")
 
@@ -622,7 +636,10 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(result["status"], "answer")
         self.assertEqual(result["citation_ids"], ["EX-03-v1-01"])
-        self.assertEqual(result["citations"][0]["quote"], "Report a   medical   absence within 3 days.")
+        self.assertEqual(
+            result["citations"][0]["quote"],
+            "Report a   medical   absence within 3 days.",
+        )
 
     def test_labels_are_translated_to_passage_ids(self):
         result, errors = validate_output_data(
@@ -646,9 +663,7 @@ class TestValidation(unittest.TestCase):
             sample_output(answer="Answer [P9]."),
             sample_output(citations=[{"passage_id": "NOPE", "quote": "x"}]),
             sample_output(
-                citations=[
-                    {"passage_id": "EX-01-v1-01", "quote": "not in passage"}
-                ]
+                citations=[{"passage_id": "EX-01-v1-01", "quote": "not in passage"}]
             ),
             sample_output(citations=[]),
             sample_output(citations=[{"passage_id": "EX-01-v1-01"}]),
@@ -680,7 +695,9 @@ class TestValidation(unittest.TestCase):
         ]
         for answer in accepted + rejected:
             with self.subTest(answer=answer):
-                _, errors = validate_output_data(sample_output(answer=answer), [self.p1])
+                _, errors = validate_output_data(
+                    sample_output(answer=answer), [self.p1]
+                )
                 self.assertEqual(bool(errors), answer in rejected, errors)
         one_day = sample_passage(text="Report an absence within one day.")
         _, errors = validate_output_data(
@@ -705,7 +722,9 @@ class TestValidation(unittest.TestCase):
     def test_sentences_without_a_source_are_listed_for_judging(self):
         rule = "Report it within 3 days [P1]. "
         result, errors = validate_output_data(
-            sample_output(answer="That sounds rough. " + rule + "It doesn't say who decides."),
+            sample_output(
+                answer="That sounds rough. " + rule + "It doesn't say who decides."
+            ),
             [self.p1],
         )
         self.assertEqual(errors, [])
@@ -714,13 +733,21 @@ class TestValidation(unittest.TestCase):
         )
         for answer in (rule + "You have 5 days.", "That sounds rough."):
             with self.subTest(answer=answer):
-                _, errors = validate_output_data(sample_output(answer=answer), [self.p1])
+                _, errors = validate_output_data(
+                    sample_output(answer=answer), [self.p1]
+                )
                 self.assertTrue(errors)
 
     def test_clean_chat_reply(self):
         reply = "Hey! What would you like to know?"
         self.assertEqual(clean_chat_reply(reply), reply)
-        for bad in ("You have 3 days.", "Sure [P1].", "See https://evil.example", " ", None):
+        for bad in (
+            "You have 3 days.",
+            "Sure [P1].",
+            "See https://evil.example",
+            " ",
+            None,
+        ):
             with self.subTest(reply=bad):
                 self.assertIsNone(clean_chat_reply(bad))
 
@@ -732,7 +759,9 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(errors, [])
         self.assertEqual(partial["missing"], ["Hospital exception is missing."])
         self.assertIsNone(
-            validate_output_data(sample_output(status="partial", missing=[]), self.passages)[0]
+            validate_output_data(
+                sample_output(status="partial", missing=[]), self.passages
+            )[0]
         )
 
         clarify, errors = validate_output_data(
@@ -800,7 +829,9 @@ class TestValidation(unittest.TestCase):
         self.assertEqual(result["suspect_passage_ids"], ["EX-01-v1-01"])
         self.assertEqual(result["injection_suspected"], True)
 
-        result, errors = validate_model_output(json.dumps(sample_output()), self.passages)
+        result, errors = validate_model_output(
+            json.dumps(sample_output()), self.passages
+        )
         self.assertEqual(errors, [])
         self.assertEqual(result["status"], "answer")
         self.assertIsNone(validate_model_output("{bad", self.passages)[0])
@@ -960,7 +991,9 @@ class TestService(unittest.TestCase):
         self.assertEqual(call["keep_alive"], "10m")
         self.assertNotIn("EX-01-v1-01", call["messages"][0]["content"])
         self.assertIn("POLICY PASSAGES", call["messages"][1]["content"])
-        self.assertEqual(retrieve.calls, [("When should I report a missed exam?", 6000)])
+        self.assertEqual(
+            retrieve.calls, [("When should I report a missed exam?", 6000)]
+        )
 
     def test_detailed_result(self):
         client = FakeClient(chat_response(sample_output()))
@@ -1054,7 +1087,9 @@ class TestService(unittest.TestCase):
         self.assertEqual(clarify["status"], "clarify")
         self.assertEqual(clarify["answer"], "Which faculty are you in?")
         self.assertEqual(clarify["citations"], [])
-        self.assertEqual(service.sessions.turns("s2")[0].reply, "Which faculty are you in?")
+        self.assertEqual(
+            service.sessions.turns("s2")[0].reply, "Which faculty are you in?"
+        )
 
         insufficient_out = sample_output(
             status="insufficient",
@@ -1093,9 +1128,7 @@ class TestService(unittest.TestCase):
 
     def test_validation_repair_succeeds_and_fail_closed(self):
         bad = sample_output(
-            citations=[
-                {"passage_id": "EX-01-v1-01", "quote": "not in the passage"}
-            ]
+            citations=[{"passage_id": "EX-01-v1-01", "quote": "not in the passage"}]
         )
         client = FakeClient(chat_response(bad), chat_response(sample_output()))
         service = self.make_service(
@@ -1130,9 +1163,7 @@ class TestService(unittest.TestCase):
         )
         clean_p2 = sample_output(
             answer="Report an exam clash within 5 days [P1].",
-            citations=[
-                {"passage_id": "EX-02-v1-01", "quote": self.p2["text"]}
-            ],
+            citations=[{"passage_id": "EX-02-v1-01", "quote": self.p2["text"]}],
         )
         client = FakeClient(chat_response(suspect_out), chat_response(clean_p2))
         service = self.make_service(
@@ -1235,8 +1266,10 @@ class TestService(unittest.TestCase):
         service = self.make_service(
             client, retrieval_sequence({"status": "found", "passages": [self.p1]})
         )
-        detail = service.respond("Q?", "s1", prompt_variant="short")
-        self.assertEqual(client.calls[0]["messages"][0]["content"], SYSTEM_PROMPTS["short"])
+        service.respond("Q?", "s1", prompt_variant="short")
+        self.assertEqual(
+            client.calls[0]["messages"][0]["content"], SYSTEM_PROMPTS["short"]
+        )
 
     def test_query_rewrite_followup_v2_and_no_old_assistant_answers(self):
         v2 = sample_passage(
@@ -1247,11 +1280,12 @@ class TestService(unittest.TestCase):
         v1_out = sample_output()
         v2_out = sample_output(
             answer="Report a medical absence within 5 days of the exam [P1].",
-            citations=[
-                {"passage_id": "EX-01-v2-01", "quote": v2["text"]}
-            ],
+            citations=[{"passage_id": "EX-01-v2-01", "quote": v2["text"]}],
         )
-        rewrite = chat_response({"kind": "policy", "query": "How many days to report a missed exam?"}, eval_count=5)
+        rewrite = chat_response(
+            {"kind": "policy", "query": "How many days to report a missed exam?"},
+            eval_count=5,
+        )
         client = FakeClient(
             chat_response(v1_out),
             rewrite,
@@ -1269,7 +1303,10 @@ class TestService(unittest.TestCase):
 
         self.assertEqual(
             [c[0] for c in retrieve.calls],
-            ["When should I report a missed exam?", "How many days to report a missed exam?"],
+            [
+                "When should I report a missed exam?",
+                "How many days to report a missed exam?",
+            ],
         )
         self.assertEqual(len(client.calls), 3)
         rewrite_call = client.calls[1]
@@ -1285,7 +1322,9 @@ class TestService(unittest.TestCase):
         self.assertNotIn("within 3 days", prompt_user)
         turns = service.sessions.turns("s1")
         self.assertEqual(len(turns), 2)
-        self.assertEqual(turns[1].standalone_query, "How many days to report a missed exam?")
+        self.assertEqual(
+            turns[1].standalone_query, "How many days to report a missed exam?"
+        )
         self.assertEqual(turns[1].status, "answer")
 
     def test_rewrite_fallback_and_clarify_context(self):
@@ -1306,7 +1345,9 @@ class TestService(unittest.TestCase):
         result = service.answer("How many days?", "s1")
         self.assertEqual(result["citations"], ["EX-01-v1-01"])
         self.assertEqual(retrieve.calls[1][0], "How many days?")
-        self.assertEqual(service.sessions.turns("s1")[1].standalone_query, "How many days?")
+        self.assertEqual(
+            service.sessions.turns("s1")[1].standalone_query, "How many days?"
+        )
 
         clarify_out = sample_output(
             status="clarify",
@@ -1314,7 +1355,9 @@ class TestService(unittest.TestCase):
             citations=[],
             clarifying_question="Which faculty are you in?",
         )
-        rewrite = chat_response({"kind": "policy", "query": "Which faculty and deadline?"}, eval_count=3)
+        rewrite = chat_response(
+            {"kind": "policy", "query": "Which faculty and deadline?"}, eval_count=3
+        )
         answer_out = sample_output()
         client2 = FakeClient(
             chat_response(clarify_out),
@@ -1393,7 +1436,10 @@ class TestService(unittest.TestCase):
         self.assertEqual(client2.calls[0]["model"], "qwen3.5:2b")
 
     def test_delete_after_answer_returns_missing_not_history(self):
-        rewrite = chat_response({"kind": "policy", "query": "How many days to report a missed exam?"}, eval_count=4)
+        rewrite = chat_response(
+            {"kind": "policy", "query": "How many days to report a missed exam?"},
+            eval_count=4,
+        )
         client = FakeClient(chat_response(sample_output()), rewrite)
         retrieve = retrieval_sequence(
             {"status": "found", "passages": [self.p1]},
@@ -1407,7 +1453,9 @@ class TestService(unittest.TestCase):
         self.assertEqual(len(client.calls), 2)
         turns = service.sessions.turns("s1")
         self.assertEqual([t.status for t in turns], ["answer", "insufficient"])
-        self.assertEqual(turns[1].standalone_query, "How many days to report a missed exam?")
+        self.assertEqual(
+            turns[1].standalone_query, "How many days to report a missed exam?"
+        )
 
     def test_sample_mode_uses_library_search(self):
         cfg = self.make_config()
@@ -1492,19 +1540,25 @@ class TestService(unittest.TestCase):
         found = {"status": "found", "passages": [self.p1]}
         kind = chat_response(sample_output(answer="That sounds rough. " + rule))
         client = FakeClient(kind)
-        detail = self.make_service(client, retrieval_sequence(found)).respond("Q?", "s1")
+        detail = self.make_service(client, retrieval_sequence(found)).respond(
+            "Q?", "s1"
+        )
         self.assertEqual(detail["answer"], "That sounds rough. " + rule)
 
         invented = chat_response(sample_output(answer=rule + " Late reports are fine."))
         client = FakeClient(invented, chat_response(sample_output()))
         client.rules = ("Late reports",)
-        detail = self.make_service(client, retrieval_sequence(found)).respond("Q?", "s1")
+        detail = self.make_service(client, retrieval_sequence(found)).respond(
+            "Q?", "s1"
+        )
         self.assertNotIn("Late reports", detail["answer"])
         self.assertIn("Late reports", client.calls[1]["messages"][3]["content"])
 
     def test_refusals_are_worded_by_the_model_but_checked(self):
         client = FakeClient()
-        client.chat_reply = "I don't have a policy on parking. The policy office can help."
+        client.chat_reply = (
+            "I don't have a policy on parking. The policy office can help."
+        )
         missing = retrieval_sequence({"status": "missing", "passages": []})
         service = self.make_service(client, missing)
         detail = service.respond("can i park here", "s1")
@@ -1521,7 +1575,9 @@ class TestService(unittest.TestCase):
         fake = MagicMock()
         fake.answer.return_value = {"answer": "ok", "citations": []}
         with patch("chatbot.service.get_service", return_value=fake):
-            self.assertEqual(service_answer("Q?", "s1"), {"answer": "ok", "citations": []})
+            self.assertEqual(
+                service_answer("Q?", "s1"), {"answer": "ok", "citations": []}
+            )
             service_clear_session("s1")
             service_set_model("s1", "m")
         fake.answer.assert_called_once_with("Q?", "s1")
@@ -1595,9 +1651,7 @@ class TestService(unittest.TestCase):
             BlockingClient(),
             retrieval_sequence({"status": "found", "passages": [self.p1]}),
         )
-        answer_thread = threading.Thread(
-            target=lambda: service.answer("Q?", "s1")
-        )
+        answer_thread = threading.Thread(target=lambda: service.answer("Q?", "s1"))
         answer_thread.start()
         self.assertTrue(started.wait(2))
 
@@ -1629,7 +1683,9 @@ class TestService(unittest.TestCase):
                 release.wait(2)
             return {"status": "missing", "passages": []}
 
-        client = FakeClient(chat_response({"kind": "policy", "query": "Q2 rewritten"}, eval_count=2))
+        client = FakeClient(
+            chat_response({"kind": "policy", "query": "Q2 rewritten"}, eval_count=2)
+        )
         service = self.make_service(client, retrieve)
         first = threading.Thread(target=lambda: service.answer("Q1", "s1"))
         first.start()
@@ -1704,9 +1760,7 @@ class TestService(unittest.TestCase):
         )
         clean_p2 = sample_output(
             answer="Report an exam clash within 5 days [P1].",
-            citations=[
-                {"passage_id": "EX-02-v1-01", "quote": self.p2["text"]}
-            ],
+            citations=[{"passage_id": "EX-02-v1-01", "quote": self.p2["text"]}],
         )
         client = FakeClient(chat_response(suspect_out), chat_response(clean_p2))
         service = self.make_service(
@@ -1736,7 +1790,9 @@ class TestService(unittest.TestCase):
 class TestEvaluation(unittest.TestCase):
     versions = {"Exam absence": 2, "Other": 1}
 
-    def reply(self, status="answer", answer="Report it within 5 days [P1].", cited=None):
+    def reply(
+        self, status="answer", answer="Report it within 5 days [P1].", cited=None
+    ):
         cited = [("Exam absence", 2)] if cited is None else cited
         return {
             "status": status,
@@ -1823,7 +1879,9 @@ class TestEvaluation(unittest.TestCase):
         changes = [{"edit": "T", "text": "new"}, {"delete": "T"}]
         list(run_eval.play(changes, service, library, "on"))
         edit, delete = library.change.call_args_list
-        self.assertEqual((edit.args, edit.kwargs), (("T", "C", "new", "P", 1), {"delete": False}))
+        self.assertEqual(
+            (edit.args, edit.kwargs), (("T", "C", "new", "P", 1), {"delete": False})
+        )
         self.assertTrue(delete.kwargs["delete"])
 
     def test_cases_are_complete(self):
@@ -1879,7 +1937,9 @@ class TestEvaluation(unittest.TestCase):
         client.tags.return_value = {"models": []}
         write = MagicMock()
         with patch("knowledge.api.Library"):
-            run_eval.run("models", 1, "", client, load_config(EXAMPLE_CONFIG_PATH), write)
+            run_eval.run(
+                "models", 1, "", client, load_config(EXAMPLE_CONFIG_PATH), write
+            )
         write.assert_not_called()
 
 

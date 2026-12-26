@@ -66,9 +66,7 @@ def _clean_passage(passage):
     for field in REQUIRED_PASSAGE_FIELDS:
         if field not in passage:
             raise RetrievalUnavailable(f"Retrieval passage is missing '{field}'.")
-    if not isinstance(passage["version"], int) or isinstance(
-        passage["version"], bool
-    ):
+    if not isinstance(passage["version"], int) or isinstance(passage["version"], bool):
         raise RetrievalUnavailable("Retrieval passage version must be an integer.")
     for field in ("policy_id", "passage_id", "title", "category", "text"):
         value = passage[field]
@@ -100,7 +98,9 @@ def validate_retrieval_result(result):
     if not isinstance(result, dict):
         raise RetrievalUnavailable("Retrieval must return an object.")
     if result.get("status") not in ("found", "missing", "conflict"):
-        raise RetrievalUnavailable("Retrieval status must be found, missing or conflict.")
+        raise RetrievalUnavailable(
+            "Retrieval status must be found, missing or conflict."
+        )
     passages = result.get("passages")
     if not isinstance(passages, list):
         raise RetrievalUnavailable("Retrieval passages must be a list.")
@@ -175,7 +175,7 @@ def format_conflict_answer(passages):
     ]
     for passage in passages:
         lines.append(
-            f"- {passage['title']} (version {passage['version']}): \"{passage['text']}\""
+            f'- {passage["title"]} (version {passage["version"]}): "{passage["text"]}"'
         )
     return "\n".join(lines)
 
@@ -199,25 +199,18 @@ def _validate_output_types(data):
     if extra:
         errors.append("Unexpected fields: " + ", ".join(extra))
     if data.get("status") not in STATUS_VALUES:
-        errors.append(
-            "status must be one of: " + ", ".join(STATUS_VALUES)
-        )
+        errors.append("status must be one of: " + ", ".join(STATUS_VALUES))
     for field in ("answer", "clarifying_question"):
         if not isinstance(data.get(field), str):
             errors.append(f"{field} must be a string.")
     if not isinstance(data.get("citations"), list):
         errors.append("citations must be a list.")
-    if not isinstance(data.get("missing"), list) or not all(
-        isinstance(item, str) for item in (data.get("missing") or [])
-    ):
-        errors.append("missing must be a list of strings.")
     if not isinstance(data.get("injection_suspected"), bool):
         errors.append("injection_suspected must be a boolean.")
-    if not isinstance(data.get("suspect_passage_ids"), list) or not all(
-        isinstance(item, str)
-        for item in (data.get("suspect_passage_ids") or [])
-    ):
-        errors.append("suspect_passage_ids must be a list of strings.")
+    for field in ("missing", "suspect_passage_ids"):
+        items = data.get(field)
+        if not isinstance(items, list) or not all(isinstance(i, str) for i in items):
+            errors.append(f"{field} must be a list of strings.")
     return errors
 
 
@@ -238,20 +231,19 @@ def _numbers(text):
     }
 
 
+def _has_markup(text):
+    return any(p.search(text) for p in (_HTML_RE, _MARKDOWN_LINK_RE, _URL_RE))
+
+
 def clean_chat_reply(reply):
     """Return safe plain text for a reply without sources, or None."""
     reply = strip_unsafe_text(reply) if isinstance(reply, str) else ""
-    unsafe = (
-        not reply
-        or _numbers(reply)
-        or _MARKER_RE.search(reply)
-        or _MARKDOWN_LINK_RE.search(reply)
-        or _URL_RE.search(reply)
-    )
-    return None if unsafe else reply
+    if not reply or _numbers(reply) or _MARKER_RE.search(reply) or _has_markup(reply):
+        return None
+    return reply
 
 
-def _validate_markers(answer, passages, citations):
+def _check_sentences(answer, passages, citations):
     """Return errors, and the sentences without a source that still need judging."""
     errors = []
     uncited = []
@@ -275,7 +267,9 @@ def _validate_markers(answer, passages, citations):
         markers = _MARKER_RE.findall(sentence)
         if not markers:
             if _numbers(sentence):
-                errors.append(f"Sentence has a number but no [P#] marker: {sentence[:80]}")
+                errors.append(
+                    f"Sentence has a number but no [P#] marker: {sentence[:80]}"
+                )
             else:
                 uncited.append(sentence)
             continue
@@ -295,99 +289,89 @@ def _validate_markers(answer, passages, citations):
     return errors, uncited
 
 
+def _check_citations(items, passages):
+    """Return errors and the citations whose quote really is in the policy."""
+    errors = []
+    citations = []
+    ids = label_to_id(passages)
+    texts = {passage["passage_id"]: passage["text"] for passage in passages}
+    for index, item in enumerate(items):
+        name = f"citations[{index}]"
+        if not isinstance(item, dict) or set(item) != {"passage_id", "quote"}:
+            errors.append(f"{name} must be an object with only passage_id and quote.")
+            continue
+        label, quote = item["passage_id"], item["quote"]
+        if not isinstance(label, str) or ids.get(label, label) not in texts:
+            errors.append(f"{name}.passage_id is not from this turn: {label}")
+            continue
+        if not isinstance(quote, str) or not normalize_quote(quote):
+            errors.append(f"{name}.quote must be a non-empty string.")
+            continue
+        passage_id = ids.get(label, label)
+        if normalize_quote(quote) not in normalize_quote(texts[passage_id]):
+            errors.append(f"{name}.quote is not an exact substring of passage {label}.")
+            continue
+        citations.append({"passage_id": passage_id, "quote": quote.strip()})
+    return errors, citations
+
+
+def _check_status(status, answer, question, missing, cited):
+    """Check that the reply has what its status needs. `cited` counts the policies."""
+    rules = {
+        "answer": [
+            (cited >= 1, "at least one valid citation"),
+            (answer, "non-empty answer text"),
+        ],
+        "partial": [
+            (cited >= 1, "at least one valid citation"),
+            (answer, "non-empty answer text"),
+            (missing, "at least one missing item"),
+        ],
+        "clarify": [
+            (cited == 0, "no citations"),
+            (question, "a clarifying_question"),
+        ],
+        "insufficient": [(cited == 0, "no citations")],
+        "conflict": [(cited >= 2, "at least two distinct cited passages")],
+    }
+    return [
+        f"status '{status}' requires {need}." for ok, need in rules[status] if not ok
+    ]
+
+
 def validate_output_data(data, passages):
+    """Check a reply from the model. Return (clean result, []) or (None, errors)."""
     errors = _validate_output_types(data)
     if errors:
         return None, errors
 
-    passage_by_id = {passage["passage_id"]: passage for passage in passages}
-    valid_ids = set(passage_by_id)
+    status = data["status"]
+    answer = data["answer"].strip()
+    question = data["clarifying_question"].strip()
+    missing = [item.strip() for item in data["missing"] if item.strip()]
+    errors, citations = _check_citations(data["citations"], passages)
+    citation_ids = list(dict.fromkeys(c["passage_id"] for c in citations))
+
     # The model sees labels such as P1; everything after this uses real IDs.
     ids = label_to_id(passages)
-
-    suspect_ids = []
-    for label in data["suspect_passage_ids"]:
-        passage_id = ids.get(label, label)
-        if passage_id not in valid_ids:
-            errors.append(f"Unknown suspect passage ID: {passage_id}")
-        elif passage_id not in suspect_ids:
-            suspect_ids.append(passage_id)
-
-    citations = []
-    citation_ids = []
-    for index, item in enumerate(data["citations"]):
-        if not isinstance(item, dict):
-            errors.append(f"citations[{index}] must be an object.")
-            continue
-        if set(item) != {"passage_id", "quote"}:
-            errors.append(
-                f"citations[{index}] must contain only passage_id and quote."
-            )
-            continue
-        passage_id = item.get("passage_id")
-        if isinstance(passage_id, str):
-            passage_id = ids.get(passage_id, passage_id)
-        quote = item.get("quote")
-        if not isinstance(passage_id, str) or passage_id not in valid_ids:
-            errors.append(
-                f"citations[{index}].passage_id is not from this turn: {passage_id}"
-            )
-            continue
-        if not isinstance(quote, str) or not normalize_quote(quote):
-            errors.append(f"citations[{index}].quote must be a non-empty string.")
-            continue
-        passage = passage_by_id[passage_id]
-        if normalize_quote(quote) not in normalize_quote(passage["text"]):
-            errors.append(
-                f"citations[{index}].quote is not an exact substring of passage {passage_id}."
-            )
-            continue
-        citations.append({"passage_id": passage_id, "quote": quote.strip()})
-        if passage_id not in citation_ids:
-            citation_ids.append(passage_id)
-
-    status = data.get("status")
-    answer = data.get("answer", "").strip()
-    missing = [item.strip() for item in data.get("missing", []) if item.strip()]
-    clarifying_question = data.get("clarifying_question", "").strip()
-
-    for field_name, text in (
-        ("answer", answer),
-        ("clarifying_question", clarifying_question),
-    ):
-        if text and (
-            _HTML_RE.search(text)
-            or _MARKDOWN_LINK_RE.search(text)
-            or _URL_RE.search(text)
-        ):
-            errors.append(
-                f"{field_name} must not contain HTML, Markdown links/images, or URLs."
-            )
+    suspects = [ids.get(label, label) for label in data["suspect_passage_ids"]]
+    suspects = list(dict.fromkeys(suspects))
+    errors += [
+        f"Unknown suspect passage ID: {suspect}"
+        for suspect in suspects
+        if suspect not in ids.values()
+    ]
+    errors += [
+        f"{name} must not contain HTML, Markdown links/images, or URLs."
+        for name, text in (("answer", answer), ("clarifying_question", question))
+        if _has_markup(text)
+    ]
+    errors += _check_status(status, answer, question, missing, len(citation_ids))
 
     uncited = []
-    if status in ("answer", "partial"):
-        if not citations:
-            errors.append(f"status '{status}' requires at least one valid citation.")
-        if not answer:
-            errors.append(f"status '{status}' requires non-empty answer text.")
-        elif citations:
-            marker_errors, uncited = _validate_markers(answer, passages, citations)
-            errors.extend(marker_errors)
-    if status == "partial" and not missing:
-        errors.append("status 'partial' requires at least one missing item.")
-    if status == "clarify":
-        if citations:
-            errors.append("status 'clarify' must not include citations.")
-        if not clarifying_question:
-            errors.append("status 'clarify' requires a clarifying_question.")
-    if status == "insufficient" and citations:
-        errors.append("status 'insufficient' must not include citations.")
-    if status == "conflict":
-        if len(citation_ids) < 2:
-            errors.append(
-                "status 'conflict' requires at least two distinct cited passages."
-            )
-
+    if status in ("answer", "partial") and answer and citations:
+        sentence_errors, uncited = _check_sentences(answer, passages, citations)
+        errors += sentence_errors
     if errors:
         return None, errors
     return {
@@ -396,9 +380,9 @@ def validate_output_data(data, passages):
         "citations": citations,
         "citation_ids": citation_ids,
         "missing": missing,
-        "clarifying_question": clarifying_question,
+        "clarifying_question": question,
         "injection_suspected": data["injection_suspected"],
-        "suspect_passage_ids": suspect_ids,
+        "suspect_passage_ids": suspects,
         "uncited": uncited,
     }, []
 

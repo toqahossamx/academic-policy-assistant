@@ -31,7 +31,7 @@ from .errors import (
 from .ollama import OllamaClient
 from .ui_style import CSS, THEME
 
-GIB = 1024 ** 3
+GIB = 1024**3
 MODEL_9B = "qwen3.5:9b-q4_K_M"
 MODEL_GEMMA = "gemma4:12b-it-qat"
 MODEL_4B = "qwen3.5:4b"
@@ -204,7 +204,9 @@ def model_choices(profile, config, installed=()):
         if tag == recommended["tag"]:
             fit = "Recommended"
         elif tag == MODEL_GEMMA:
-            fit = "Optional slower alternative" if vram >= 11.5 else "Available manually"
+            fit = (
+                "Optional slower alternative" if vram >= 11.5 else "Available manually"
+            )
         else:
             fit = "Available manually"
         choices.append(
@@ -256,9 +258,7 @@ def ollama_binary_path(system=None, which=shutil.which, exists=None):
         local = os.environ.get("LOCALAPPDATA")
         program_files = os.environ.get("ProgramFiles", r"C:\Program Files")
         if local:
-            candidates.append(
-                Path(local) / "Programs" / "Ollama" / "ollama.exe"
-            )
+            candidates.append(Path(local) / "Programs" / "Ollama" / "ollama.exe")
         candidates.append(Path(program_files) / "Ollama" / "ollama.exe")
     for candidate in candidates:
         if exists(str(candidate)):
@@ -308,11 +308,15 @@ def build_config_from_wizard(
     config["default_model"] = selected_tag
     config["auth"] = {
         "student": {
-            "username": student_username.strip() if isinstance(student_username, str) else student_username,
+            "username": student_username.strip()
+            if isinstance(student_username, str)
+            else student_username,
             "password": student_password,
         },
         "admin": {
-            "username": admin_username.strip() if isinstance(admin_username, str) else admin_username,
+            "username": admin_username.strip()
+            if isinstance(admin_username, str)
+            else admin_username,
             "password": admin_password,
         },
     }
@@ -447,9 +451,7 @@ def format_profile_summary(profile, config, status, recommendation):
     )
     if recommendation.get("warning"):
         lines.append(f"- **Warning:** {recommendation['warning']}")
-    lines.append(
-        f"- Current default: `{config.get('default_model', '?')}`"
-    )
+    lines.append(f"- Current default: `{config.get('default_model', '?')}`")
     return "\n".join(lines)
 
 
@@ -497,10 +499,7 @@ def _stream_download(tag, profile, config, status):
             yield error
             return
         yield f"Starting download for {tag}..."
-        for line in iter_pull_model(
-            tag, config, binary=status.get("binary_path")
-        ):
-            yield line
+        yield from iter_pull_model(tag, config, binary=status.get("binary_path"))
         yield f"Download finished for {tag}. Click Re-check to refresh installation status."
     except Exception as exc:
         yield f"Download failed: {exc}"
@@ -517,8 +516,13 @@ def _refresh_setup_state(config, selected=None, system=None, client=None):
     value = selected if selected in valid_tags else recommendation["tag"]
     summary = format_profile_summary(profile, config, status, recommendation)
     options = format_model_choices(choices)
-    return profile, status, recommendation, choices, summary, gr.update(
-        choices=options, value=value
+    return (
+        profile,
+        status,
+        recommendation,
+        choices,
+        summary,
+        gr.update(choices=options, value=value),
     )
 
 
@@ -527,9 +531,7 @@ def build_setup_app(config=None, path=None):
     profile = detect_hardware()
     status = ollama_status(base_config)
     recommendation = recommend_model(profile, base_config)
-    choices = model_choices(
-        profile, base_config, status.get("installed_models") or []
-    )
+    choices = model_choices(profile, base_config, status.get("installed_models") or [])
     summary_text = format_profile_summary(profile, base_config, status, recommendation)
     help_text = (
         platform_help(profile.get("os"))
@@ -580,9 +582,7 @@ def build_setup_app(config=None, path=None):
                     value=base_config["auth"]["admin"]["username"] or "admin",
                     label="Admin username",
                 )
-                admin_pw = gr.Textbox(
-                    type="password", label="Admin password", value=""
-                )
+                admin_pw = gr.Textbox(type="password", label="Admin password", value="")
             finish = gr.Button("Finish setup", variant="primary")
         done = gr.Markdown(visible=False)
 
@@ -626,23 +626,19 @@ def build_setup_app(config=None, path=None):
             warning = ""
             try:
                 status_now = ollama_status(config)
-                if (
-                    not status_now.get("server_running")
-                    or selected not in (status_now.get("installed_models") or [])
+                if not status_now.get("server_running") or selected not in (
+                    status_now.get("installed_models") or []
                 ):
                     warning = (
                         "\n\nWarning: Ollama or the selected model is not installed yet. "
                         "Install Ollama and download the model before using chat."
                     )
             except Exception:
-                warning = (
-                    "\n\nWarning: could not confirm Ollama/model status; verify before using chat."
-                )
+                warning = "\n\nWarning: could not confirm Ollama/model status; verify before using chat."
             done_text = (
                 f"Setup saved to `{target}`.\n\n"
                 "Restart the app: stop this server and run `python app.py` again. "
-                "The next launch opens the login screen."
-                + warning
+                "The next launch opens the login screen." + warning
             )
             return (
                 "Setup saved." + warning,
@@ -699,9 +695,7 @@ def system_check_view(path=None, guard=None, config=None):
             recheck = gr.Button("Re-check", variant="primary")
             download = gr.Button("Download selected model")
             set_default = gr.Button("Set as default")
-        output = gr.Textbox(
-            label="System check output", interactive=False, lines=6
-        )
+        output = gr.Textbox(label="System check output", interactive=False, lines=6)
 
         def refresh(request: gr.Request = None, selected=None):
             require(request)
@@ -742,9 +736,7 @@ def system_check_view(path=None, guard=None, config=None):
             config_now = _load_system_config(path, fallback=config)
             status = ollama_status(config_now)
             if selected not in (status.get("installed_models") or []):
-                raise gr.Error(
-                    f"Model {selected} is not installed. Download it first."
-                )
+                raise gr.Error(f"Model {selected} is not installed. Download it first.")
             save_default_model(selected, path)
             return f"Default model set to {selected}. Restart the app to use it as the default for new sessions."
 

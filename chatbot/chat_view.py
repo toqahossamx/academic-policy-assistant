@@ -81,7 +81,9 @@ def _event_stream(service, question, session_id):
     def worker():
         try:
             detail = service.respond(
-                question, session_id, progress=lambda stage: events.put(("status", stage))
+                question,
+                session_id,
+                progress=lambda stage: events.put(("status", stage)),
             )
             events.put(("result", detail))
         except Exception as exc:
@@ -161,7 +163,13 @@ def chat_view(config, service=None):
             for kind, payload in _event_stream(svc, question, sid):
                 if kind == "status":
                     pending_bubble = {"role": "assistant", "content": f"*{payload}…*"}
-                    yield history + [pending_bubble], "", "", gr.update(visible=False), sid
+                    yield (
+                        history + [pending_bubble],
+                        "",
+                        "",
+                        gr.update(visible=False),
+                        sid,
+                    )
                 elif kind == "result":
                     bubble = {"role": "assistant", "content": render_reply(payload)}
                     yield history + [bubble], "", "", gr.update(visible=False), sid
@@ -188,7 +196,9 @@ def chat_view(config, service=None):
     ):
         yield from submit(event.value["text"], history, sid, selected_model, request)
 
-    def retry_failed(question, history, sid, selected_model, request: gr.Request = None):
+    def retry_failed(
+        question, history, sid, selected_model, request: gr.Request = None
+    ):
         sid = resolve_session_id(sid, request)
         history = list(history or [])
         if history and history[-1]["role"] == "assistant":

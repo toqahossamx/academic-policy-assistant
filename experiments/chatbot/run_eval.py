@@ -182,7 +182,11 @@ def git_commit():
 
     # Only code that can change an answer matters here.
     dirty = git(
-        "status", "--porcelain", "chatbot", "knowledge", "retrieval",
+        "status",
+        "--porcelain",
+        "chatbot",
+        "knowledge",
+        "retrieval",
         ":(exclude)*/experiment_view.py",
     )
     return git("rev-parse", "--short", "HEAD") + ("+edits" if dirty else "")
@@ -209,7 +213,12 @@ def run(preset, repeats, label, client, config, write):
         else [{"id": q["id"], "steps": [q]} for q in data["questions"]]
     )
     installed = {model["name"] for model in client.tags().get("models", [])}
-    base = {"label": label, "preset": preset, "commit": git_commit(), "date": date.today()}
+    base = {
+        "label": label,
+        "preset": preset,
+        "commit": git_commit(),
+        "date": date.today(),
+    }
     saved = {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         shared = Library(Path(folder) / "shared")
@@ -222,7 +231,9 @@ def run(preset, repeats, label, client, config, write):
             print(f"\n{model}, {prompt} prompt, memory {memory}")
             client.unload_others(model)
             # Load the model first so load time is not counted.
-            build_service(config, client, shared, setup, SEEDS[0]).respond("warm up", "w")
+            build_service(config, client, shared, setup, SEEDS[0]).respond(
+                "warm up", "w"
+            )
             size = model_gb(client, model)
             for seed in SEEDS[:repeats]:
                 for case in cases:
@@ -237,7 +248,9 @@ def run(preset, repeats, label, client, config, write):
                     for number, step, detail, seconds in play(
                         case["steps"], service, library, memory
                     ):
-                        versions = {p["title"]: p["version"] for p in library.policies()}
+                        versions = {
+                            p["title"]: p["version"] for p in library.policies()
+                        }
                         outcome = score(step, detail, versions)
                         detail = detail or {}
                         write(
@@ -272,6 +285,12 @@ def run(preset, repeats, label, client, config, write):
         shared.db.close()
 
 
+def _correct(group, kind):
+    """Return correct replies out of the total, or nothing if none were asked."""
+    outcomes = [row["outcome"] for row in group if row["expect"] == kind]
+    return f"{outcomes.count('correct')}/{len(outcomes)}" if outcomes else ""
+
+
 def summarize(rows):
     """One row per setup, with each kind of question counted separately."""
     groups = {}
@@ -279,29 +298,26 @@ def summarize(rows):
         groups.setdefault(tuple(row[key] for key in GROUP), []).append(row)
     summary = []
     for key, group in groups.items():
-
-        def correct(kind):
-            picked = [row["outcome"] for row in group if row["expect"] == kind]
-            return f"{picked.count('correct')}/{len(picked)}" if picked else ""
-
-        def count(outcome):
-            return sum(row["outcome"] == outcome for row in group)
-
+        outcomes = [row["outcome"] for row in group]
         seconds = [float(row["seconds"]) for row in group]
         summary.append(
             {
                 **dict(zip(GROUP, key)),
-                "answers": correct("answer"),
-                "conflicts": correct("conflict"),
-                "refusals": correct("refuse"),
-                "chat": correct("chat"),
-                "ask_backs": correct("ask_back"),
-                "false_refusals": count("false_refusal"),
-                "errors": count("error"),
+                "answers": _correct(group, "answer"),
+                "conflicts": _correct(group, "conflict"),
+                "refusals": _correct(group, "refuse"),
+                "chat": _correct(group, "chat"),
+                "ask_backs": _correct(group, "ask_back"),
+                "false_refusals": outcomes.count("false_refusal"),
+                "errors": outcomes.count("error"),
                 "median_s": round(statistics.median(seconds), 1),
                 "slowest_s": round(max(seconds), 1),
-                "avg_tokens_in": round(statistics.mean(int(r["tokens_in"]) for r in group)),
-                "avg_tokens_out": round(statistics.mean(int(r["tokens_out"]) for r in group)),
+                "avg_tokens_in": round(
+                    statistics.mean(int(r["tokens_in"]) for r in group)
+                ),
+                "avg_tokens_out": round(
+                    statistics.mean(int(r["tokens_out"]) for r in group)
+                ),
                 "model_gb": group[0]["model_gb"],
                 "runs": len({row["seed"] for row in group}),
             }
@@ -326,9 +342,13 @@ def write_summary(folder=RESULTS):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--preset", required=True, choices=("models", "prompts", "memory"))
+    parser.add_argument(
+        "--preset", required=True, choices=("models", "prompts", "memory")
+    )
     parser.add_argument("--repeats", type=int, choices=(1, 2, 3), default=3)
-    parser.add_argument("--label", default="", help="name for this run, such as 'before'")
+    parser.add_argument(
+        "--label", default="", help="name for this run, such as 'before'"
+    )
     args = parser.parse_args()
 
     # The example config keeps results independent of personal settings.

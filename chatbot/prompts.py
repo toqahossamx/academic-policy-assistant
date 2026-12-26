@@ -214,11 +214,14 @@ def build_answer_messages(
 
 
 def _conversation(question, prior_user_questions, last_reply):
-    prior = [q.strip() for q in prior_user_questions if isinstance(q, str) and q.strip()]
+    prior = [
+        q.strip() for q in prior_user_questions if isinstance(q, str) and q.strip()
+    ]
     sections = []
     if prior:
         sections.append(
-            "EARLIER STUDENT MESSAGES:\n" + json.dumps(prior, ensure_ascii=False, indent=2)
+            "EARLIER STUDENT MESSAGES:\n"
+            + json.dumps(prior, ensure_ascii=False, indent=2)
         )
     if last_reply:
         sections.append("YOUR PREVIOUS REPLY:\n" + last_reply)
@@ -258,7 +261,9 @@ def build_chat_messages(question, prior_user_questions, last_reply=None, refusal
 
 
 def build_repair_messages(messages, raw_content, errors):
-    error_text = "; ".join(str(e) for e in errors) if not isinstance(errors, str) else errors
+    error_text = (
+        "; ".join(str(e) for e in errors) if not isinstance(errors, str) else errors
+    )
     repaired = [dict(message) for message in messages]
     repaired.append({"role": "assistant", "content": raw_content})
     repaired.append(

@@ -28,7 +28,9 @@ def _is_positive_number(value):
 
 
 def _is_non_negative_number(value):
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+    return (
+        isinstance(value, (int, float)) and not isinstance(value, bool) and value >= 0
+    )
 
 
 def _is_int(value):

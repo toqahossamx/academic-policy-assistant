@@ -60,7 +60,9 @@ class TestChatViewHelpers(unittest.TestCase):
         self.assertTrue(render_reply(one).startswith("Rule two.\n\n> **Exam absence**"))
 
         partial = dict(detail, status="partial", missing=["Hospital exception."])
-        self.assertIn("*Not covered by the policy: Hospital exception.*", render_reply(partial))
+        self.assertIn(
+            "*Not covered by the policy: Hospital exception.*", render_reply(partial)
+        )
 
         conflict = dict(detail, status="conflict", answer="They disagree.")
         self.assertEqual(render_reply(conflict), "They disagree.")
@@ -198,7 +200,9 @@ class TestChatViewHelpers(unittest.TestCase):
         with gr.Blocks():
             components = chat_view(self.config, service=service)
         tag = "qwen3.5:9b-q4_K_M"
-        submitted = list(components["on_submit"]("When should I report?", [], "sid-1", tag))
+        submitted = list(
+            components["on_submit"]("When should I report?", [], "sid-1", tag)
+        )
         self.assertEqual(submitted[0][0][-1]["role"], "user")
         final_history = submitted[-1][0]
         self.assertEqual([m["role"] for m in final_history], ["user", "assistant"])

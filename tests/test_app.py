@@ -61,9 +61,7 @@ class TestAppHelpers(unittest.TestCase):
         self.assertEqual(
             app.role_flags(config, request("other")), (False, False, False, False)
         )
-        self.assertEqual(
-            app.role_flags(config, None), (False, False, False, False)
-        )
+        self.assertEqual(app.role_flags(config, None), (False, False, False, False))
         student_badge = app.profile_badge(config, request("student"))
         self.assertIn("Student", student_badge)
         self.assertIn("student", student_badge)

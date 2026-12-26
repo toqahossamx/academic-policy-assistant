@@ -56,6 +56,7 @@ CHAT_FALLBACK_MESSAGE = (
     "attendance. What would you like to know?"
 )
 
+
 @dataclass(frozen=True)
 class Turn:
     question: str
@@ -213,25 +214,13 @@ class ChatbotService:
         return {"status": "found" if passages else "missing", "passages": passages}
 
     def _live_retrieve(self, query, budget):
-        try:
-            module = import_module("retrieval")
-        except Exception as exc:
-            raise RetrievalUnavailable(
-                f"Policy retrieval module is unavailable: {exc}"
-            ) from exc
+        module = import_module("retrieval")
         retrieve = getattr(module, "retrieve", None)
         if not callable(retrieve):
             raise RetrievalUnavailable(
                 "Member 2 retrieval.retrieve(query, budget) is not implemented yet."
             )
-        try:
-            return retrieve(query, budget)
-        except RetrievalUnavailable:
-            raise
-        except Exception as exc:
-            raise RetrievalUnavailable(
-                f"Policy retrieval failed: {exc}"
-            ) from exc
+        return retrieve(query, budget)
 
     def _retrieve(self, query):
         try:
@@ -244,9 +233,7 @@ class ChatbotService:
         except RetrievalUnavailable:
             raise
         except Exception as exc:
-            raise RetrievalUnavailable(
-                f"Policy retrieval failed: {exc}"
-            ) from exc
+            raise RetrievalUnavailable(f"Policy retrieval failed: {exc}") from exc
         return validate_retrieval_result(result)
 
     def _search(self, queries):
@@ -294,9 +281,7 @@ class ChatbotService:
         if not isinstance(response, dict):
             raise OllamaUnavailable("Ollama returned an unexpected response.")
         message = response.get("message")
-        if not isinstance(message, dict) or not isinstance(
-            message.get("content"), str
-        ):
+        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
             raise OllamaUnavailable("Ollama returned a response without text.")
         return response
 
@@ -326,7 +311,9 @@ class ChatbotService:
         except Exception:
             return True, question
 
-    def _chat_reply(self, model, question, prior_questions, last_reply, fallback, refusal=None):
+    def _chat_reply(
+        self, model, question, prior_questions, last_reply, fallback, refusal=None
+    ):
         """Let the model word a reply that contains no policy facts."""
         options = self._generation_options()
         # Conversation should vary; only policy answers need to be repeatable.

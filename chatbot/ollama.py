@@ -1,7 +1,6 @@
 """Minimal standard-library HTTP client for the local Ollama service."""
 
 import json
-import socket
 import urllib.error
 import urllib.request
 
@@ -66,7 +65,7 @@ class OllamaClient:
             if detail:
                 message += f": {detail}"
             raise OllamaUnavailable(message) from exc
-        except (urllib.error.URLError, TimeoutError, socket.timeout, OSError) as exc:
+        except (urllib.error.URLError, TimeoutError, OSError) as exc:
             reason = getattr(exc, "reason", exc)
             raise OllamaUnavailable(
                 f"Could not reach Ollama at {self.host}: {reason}"
@@ -83,9 +82,7 @@ class OllamaClient:
         return parsed
 
     def tags(self):
-        return self._request(
-            "GET", "/api/tags", timeout=self.connect_timeout_s
-        )
+        return self._request("GET", "/api/tags", timeout=self.connect_timeout_s)
 
     def show(self, model):
         return self._request(
@@ -128,8 +125,6 @@ class OllamaClient:
             model_tag=model,
         )
         message = response.get("message")
-        if not isinstance(message, dict) or not isinstance(
-            message.get("content"), str
-        ):
+        if not isinstance(message, dict) or not isinstance(message.get("content"), str):
             raise OllamaUnavailable("Ollama returned a chat response without text.")
         return response

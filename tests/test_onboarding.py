@@ -121,8 +121,8 @@ class TestOnboardingDetection(unittest.TestCase):
         self.assertEqual(run_nvidia_smi("/x", runner=failing_runner), [])
 
     def test_detect_hardware_profile(self):
-        with tempfile.TemporaryDirectory() as folder:
-            disk = SimpleNamespace(free=50 * 1024 ** 3)
+        with tempfile.TemporaryDirectory():
+            disk = SimpleNamespace(free=50 * 1024**3)
             with (
                 patch("chatbot.onboarding.platform.system", return_value="Linux"),
                 patch("chatbot.onboarding.platform.release", return_value="6.0"),
@@ -131,7 +131,7 @@ class TestOnboardingDetection(unittest.TestCase):
                 patch(
                     "chatbot.onboarding.psutil.virtual_memory",
                     return_value=SimpleNamespace(
-                        total=32 * 1024 ** 3, available=20 * 1024 ** 3
+                        total=32 * 1024**3, available=20 * 1024**3
                     ),
                 ),
                 patch("chatbot.onboarding.shutil.disk_usage", return_value=disk),
@@ -179,12 +179,25 @@ class TestRecommendation(unittest.TestCase):
         self.config = make_config()
 
     def test_vram_thresholds(self):
-        self.assertEqual(recommend_model(profile(vram=11.94), self.config)["tag"], "qwen3.5:9b-q4_K_M")
-        self.assertEqual(recommend_model(profile(vram=11.5), self.config)["tag"], "qwen3.5:9b-q4_K_M")
-        self.assertEqual(recommend_model(profile(vram=11.49), self.config)["tag"], "qwen3.5:4b")
-        self.assertEqual(recommend_model(profile(vram=8.0), self.config)["tag"], "qwen3.5:4b")
-        self.assertEqual(recommend_model(profile(vram=7.5), self.config)["tag"], "qwen3.5:4b")
-        self.assertEqual(recommend_model(profile(vram=7.49), self.config)["tag"], "qwen3.5:2b")
+        self.assertEqual(
+            recommend_model(profile(vram=11.94), self.config)["tag"],
+            "qwen3.5:9b-q4_K_M",
+        )
+        self.assertEqual(
+            recommend_model(profile(vram=11.5), self.config)["tag"], "qwen3.5:9b-q4_K_M"
+        )
+        self.assertEqual(
+            recommend_model(profile(vram=11.49), self.config)["tag"], "qwen3.5:4b"
+        )
+        self.assertEqual(
+            recommend_model(profile(vram=8.0), self.config)["tag"], "qwen3.5:4b"
+        )
+        self.assertEqual(
+            recommend_model(profile(vram=7.5), self.config)["tag"], "qwen3.5:4b"
+        )
+        self.assertEqual(
+            recommend_model(profile(vram=7.49), self.config)["tag"], "qwen3.5:2b"
+        )
         for vram in (0.1, 4.0, 7.49):
             self.assertNotEqual(
                 recommend_model(profile(vram=vram), self.config)["tag"],
@@ -192,10 +205,18 @@ class TestRecommendation(unittest.TestCase):
             )
 
     def test_cpu_thresholds_and_never_gemma_default(self):
-        self.assertEqual(recommend_model(profile(ram=32), self.config)["tag"], "qwen3.5:4b")
-        self.assertEqual(recommend_model(profile(ram=16), self.config)["tag"], "qwen3.5:4b")
-        self.assertEqual(recommend_model(profile(ram=15.9), self.config)["tag"], "qwen3.5:2b")
-        self.assertEqual(recommend_model(profile(ram=8), self.config)["tag"], "qwen3.5:2b")
+        self.assertEqual(
+            recommend_model(profile(ram=32), self.config)["tag"], "qwen3.5:4b"
+        )
+        self.assertEqual(
+            recommend_model(profile(ram=16), self.config)["tag"], "qwen3.5:4b"
+        )
+        self.assertEqual(
+            recommend_model(profile(ram=15.9), self.config)["tag"], "qwen3.5:2b"
+        )
+        self.assertEqual(
+            recommend_model(profile(ram=8), self.config)["tag"], "qwen3.5:2b"
+        )
         low = recommend_model(profile(ram=7.9), self.config)
         self.assertEqual(low["tag"], "qwen3.5:2b")
         self.assertIsNotNone(low["warning"])
@@ -212,7 +233,9 @@ class TestRecommendation(unittest.TestCase):
         self.assertEqual(len(choices), 4)
         recommended = [c for c in choices if c["recommended"]]
         self.assertEqual([c["tag"] for c in recommended], ["qwen3.5:9b-q4_K_M"])
-        self.assertTrue(next(c for c in choices if c["tag"] == "qwen3.5:4b")["installed"])
+        self.assertTrue(
+            next(c for c in choices if c["tag"] == "qwen3.5:4b")["installed"]
+        )
         gemma = next(c for c in choices if c["tag"] == "gemma4:12b-it-qat")
         self.assertFalse(gemma["recommended"])
         self.assertIn("alternative", gemma["fit"].lower())
@@ -238,7 +261,9 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
             ollama_binary_path("Linux", which=lambda name: "/usr/local/bin/ollama"),
             "/usr/local/bin/ollama",
         )
-        with patch.dict(os.environ, {"LOCALAPPDATA": r"C:\Users\u\AppData\Local"}, clear=False):
+        with patch.dict(
+            os.environ, {"LOCALAPPDATA": r"C:\Users\u\AppData\Local"}, clear=False
+        ):
             found = ollama_binary_path(
                 "Windows",
                 which=lambda name: None,
@@ -293,9 +318,7 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
         self.assertEqual(self.config["default_model"], "qwen3.5:9b-q4_K_M")
 
         with self.assertRaises(UnknownModelError):
-            build_config_from_wizard(
-                self.config, "nope", "s", "sp", "a", "ap"
-            )
+            build_config_from_wizard(self.config, "nope", "s", "sp", "a", "ap")
         for args in (
             ("qwen3.5:4b", "same", "sp", "same", "ap"),
             ("qwen3.5:4b", "student", "", "admin", "ap"),
@@ -310,7 +333,9 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
             wrote = write_config_file(self.config, path)
             self.assertEqual(wrote, path)
             self.assertTrue(path.exists())
-            self.assertEqual(json.loads(path.read_text())["default_model"], "qwen3.5:9b-q4_K_M")
+            self.assertEqual(
+                json.loads(path.read_text())["default_model"], "qwen3.5:9b-q4_K_M"
+            )
             self.assertEqual(list(Path(folder).iterdir()), [path])
             if os.name != "nt":
                 self.assertEqual(stat.S_IMODE(path.stat().st_mode), 0o600)
@@ -419,7 +444,11 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
         self.assertTrue(any("installed" in label for label, _ in options))
         self.assertTrue(any("low disk" in label for label, _ in options))
 
-        self.assertIsNone(download_precheck("qwen3.5:4b", profile(vram=11.94, disk=50), self.config, status))
+        self.assertIsNone(
+            download_precheck(
+                "qwen3.5:4b", profile(vram=11.94, disk=50), self.config, status
+            )
+        )
         low_disk = download_precheck(
             "qwen3.5:4b", profile(vram=11.94, disk=1), self.config, status
         )
@@ -474,7 +503,9 @@ class TestOllamaAndConfigHelpers(unittest.TestCase):
             setup = build_setup_app(config=self.config)
             self.assertIsInstance(setup, gr.Blocks)
             with gr.Blocks():
-                system = system_check_view(guard=lambda request: None, config=self.config)
+                system = system_check_view(
+                    guard=lambda request: None, config=self.config
+                )
             self.assertEqual(len(system), 6)
 
 
