@@ -6,7 +6,7 @@
 
 ## Design sources
 
-- `docs/chatbot-docs/chatbot-spec.md` — agreed Mazen Belal design (API, statuses, prompts, memory, auth/onboarding, evaluation)
+- `docs/chatbot-docs/chatbot-spec.md` — agreed Mazen Belal design (API, statuses, prompts, memory, auth, evaluation)
 - `docs/chatbot-docs/Policy_Assistant_Team_Handbook.pdf` — pp. 14–17 handoff and Member 3 requirements
 - `docs/chatbot-docs/decisions.md` — why each decision was made, with sources and results
 - `README.md` — current repo handoff (`knowledge.api.candidates`, placeholder retrieval/chatbot modules)

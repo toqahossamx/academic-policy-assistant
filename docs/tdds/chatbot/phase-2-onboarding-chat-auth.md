@@ -6,7 +6,7 @@
 **References:** Handbook pp. 14–17; `docs/chatbot-docs/chatbot-spec.md` §§5, 7–11, 11A; `README.md` handoff
 **Decision sources:** Phase 2 commit plan (agreed); Phase 1 TDD part (`phase-1-core-service.md`)
 
-> This is the design as first planned. Where it differs from `docs/chatbot-docs/chatbot-spec.md`, the spec is current.
+> This is the design as first planned. Where it differs from `docs/chatbot-docs/chatbot-spec.md`, the spec is current. The setup wizard and System Check described here were later removed; see `decisions.md`.
 
 ## 1. Problem and scope
 

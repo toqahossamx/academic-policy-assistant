@@ -117,7 +117,7 @@ Sort the message (small model call) ── fails ──► treat as a policy que
 
 - The evaluation compares all four models.
 - Default model configured in `chatbot/config.json` (default `qwen3.5:9b-q4_K_M`).
-- Model dropdown in the chat screen; selection is per session. First-run wizard and admin System Check choose/recommend the default based on hardware (Section 11A).
+- Model dropdown in the chat screen; selection is per session. The default is `default_model` in `chatbot/config.json`.
 - Missing model or unreachable Ollama: fail with an actionable message (e.g. `ollama pull qwen3.5:9b-q4_K_M`) and preserve retry. **No auto-pull** of multi-GB models and **no silent fallback** to another model.
 - Benchmark fairness: identical prompt template, schema, seed, context and generation settings for all models; only the model tag changes.
 
@@ -231,9 +231,9 @@ Sort the message (small model call) ── fails ──► treat as a policy que
 - Real credentials live in **untracked** `chatbot/config.json`; add `chatbot/config.json` to `.gitignore`.
 - Commit `chatbot/config.example.json` with placeholder usernames/passwords and all non-secret defaults.
 - Optional environment variable overrides may be supported (document exact names), but the file is the primary simple setup path.
-- **First-run flow:** if `chatbot/config.json` is missing/incomplete, `app.py __main__` launches a setup-only Gradio wizard on `127.0.0.1` (no auth, no staff/chat tabs). The wizard handles hardware detection, credentials and model selection/download (Section 11A), writes `chatbot/config.json`, then shows a clear **restart `python app.py`** screen; the next launch loads the authenticated app.
-- Wizard credentials: usernames prefilled `student`/`admin`, masked password fields required and validated distinct/non-empty; no hardcoded credentials committed.
-- `build()` remains testable without launching auth/wizard setup (smoke.py compatibility).
+- **Setup:** `chatbot/config.json` is copied from the example and edited by hand. If it is missing or unfinished, the app stops and says which file and lines to edit.
+- Credentials: both passwords must be set and the two usernames must differ. Example placeholders are rejected at startup.
+- `build()` remains testable without a config file (smoke.py compatibility).
 
 ### Injection defenses
 
@@ -276,7 +276,7 @@ Sort the message (small model call) ── fails ──► treat as a policy que
 - Validate status in `{found, missing, conflict}` and all required passage fields; malformed response raises service error.
 - Configurable `retrieval_mode`:
   - `live` (production): calls Member 2's `retrieval.retrieve`; missing function = service error.
-  - `sample` (development before Member 2 lands): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without relevance or conflict checks; noted in the staff System check, never used for final metrics/demo claims.
+  - `sample` (development before Member 2 lands): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without relevance or conflict checks; the default in the example config, never used for final metrics/demo claims.
 - Evidence budget passed to `retrieve`: **6,000 characters**, configurable. Ratio basis: existing `Structure` chunks median 128 chars, mean 306, max 754; 6,000 chars ≈1,500 tokens, covers 5 worst-case or ~19 median chunks within 8K context.
 
 ---
@@ -294,7 +294,6 @@ Top-level tabs:
    - **Indexing** — existing Member 1 `indexing_experiment_view()`.
    - **Retrieval** — Member 2 `retrieval_experiment_view()`.
    - **Generation** — Mazen Belal `generation_experiment_view()`.
-   - **System check** — Mazen Belal staff-only hardware/Ollama/model diagnostics + download/default controls (Section 11A).
 
 ### Chat screen components (explicit `gr.Blocks`)
 
@@ -318,52 +317,6 @@ Top-level tabs:
   4. **Single run** — choose one model, prompt variant, memory mode.
 - Runs offline evaluation harness (or equivalent callable) on fixture library with progress indicator; displays summary table with metrics and warns/sample-labels if applicable; produces downloadable CSV; can cancel previous run.
 - Worker/harness is the source of truth; UI should not hold locks while long runs execute.
-
----
-
-## 11A. First-run Onboarding, Hardware Detection and System Check
-
-### First-run trigger and flow
-
-- `app.py __main__` checks whether `chatbot/config.json` is complete (valid JSON, student/admin credentials present, configured default model in the four-model registry).
-- If missing/incomplete: launch a **setup-only Gradio Blocks app** on `127.0.0.1` (no auth, no chat/staff tabs, no other app endpoints). It stays loopback-only and shows the onboarding wizard.
-- Wizard sections:
-  1. **Detected machine:** OS (`platform.system/release/machine`), CPU (`psutil`), RAM total/available, free disk at the app data/home path, NVIDIA GPU name/VRAM/free VRAM, Ollama binary/server status (`/api/tags`).
-  2. **Model recommendation:** four-model dropdown with labels, tags, download sizes, fit status, installed status and recommendation reason; recommended model preselected; user can override with any model.
-  3. **Credentials:** student/admin usernames prefilled `student`/`admin`; masked password fields required. Validate JSON-safe strings, non-empty passwords, distinct usernames.
-  4. **Ollama help:** if binary missing/server unreachable, show OS-specific official install instructions/links and how to start the service, plus **Re-check**. Never auto-install Ollama and never run `curl | sh`/installers from the browser app.
-  5. **Model download:** show selected model size/requirements; check free disk before download; if missing and Ollama reachable, an explicit **Download** button runs `ollama pull <tag>` using subprocess list args (`shell=False`), streams output lines into the page, and prevents duplicate concurrent downloads. No automatic download on selection/page load. If Ollama is unavailable, show why and offer Re-check.
-  6. **Finish:** validates credentials + selected model, writes untracked `chatbot/config.json` from config example defaults with credentials and `default_model`; allowed with a clear warning if Ollama/model is not ready. Then show a setup-complete screen with **restart `python app.py`** instruction; next launch starts the authenticated student/admin app.
-
-### Hardware detection details (Windows + Linux)
-
-- Supported OS: Windows and Linux. Use `pathlib`, `platform`, `shutil`, `subprocess.run([...], shell=False)` with timeouts and encoding-safe output; no POSIX-only APIs; unit tests mock Windows and Linux profiles.
-- NVIDIA VRAM: locate `nvidia-smi` via `shutil.which("nvidia-smi")` with fallback `C:\Windows\System32\nvidia-smi.exe` on Windows; run `nvidia-smi --query-gpu=name,memory.total,memory.free --format=csv,noheader,nounits`; parse GPU lines; if multiple GPUs choose highest total VRAM for recommendation and show all.
-- Other GPUs (AMD/Intel/no NVIDIA): displayed as unknown; recommendation falls back to RAM/CPU profile; manual override always allowed. No fragile AMD/Intel VRAM probing in this iteration.
-- Ollama binary discovery: `shutil.which("ollama")` (plus common default locations if needed) and server check via HTTP `/api/tags`; distinguish "not installed" from "installed but service not running".
-
-### Recommendation thresholds (conservative, MiB/GiB-adjusted)
-
-- NVIDIA VRAM **>= 11.5 GiB** (includes 12 GB cards reporting ~12,227 MiB): recommend **Qwen3.5 9B**. Gemma 4 12B is shown as an optional slower/different-capability alternative, never the default.
-- NVIDIA VRAM **>= 7.5 GiB and < 11.5 GiB**: recommend **Qwen3.5 4B**.
-- NVIDIA VRAM **< 7.5 GiB**: recommend **Qwen3.5 2B**.
-- No/unknown GPU:
-  - RAM **>= 16 GiB**: recommend **Qwen3.5 4B** (CPU, note slower responses).
-  - RAM **>= 8 GiB and < 16 GiB**: recommend **Qwen3.5 2B**.
-  - RAM **< 8 GiB**: recommend **Qwen3.5 2B** with tight-memory warning (optional `qwen3.5:0.8b` mentioned only in docs).
-- Disk check: before allowing Download, require free disk >= model download size + 2 GiB headroom; show sizes and disable/stop with warning if insufficient.
-- Recommendation uses total VRAM/RAM capability; available RAM/VRAM is also shown. If free VRAM is low, warn that other apps may cause offload/slowdown.
-- Model menu is four models: `qwen3.5:9b-q4_K_M`, `gemma4:12b-it-qat`, `qwen3.5:4b`, `qwen3.5:2b`.
-
-### Staff-only System Check panel
-
-- Location: `Experiments` > `System check` sub-tab, visible/usable only for admin role with server-side role checks.
-- Reuses the same detection/recommendation/download helpers as the wizard.
-- Displays current OS/CPU/RAM/disk/GPU/VRAM, free space, Ollama binary/server status, installed model tags, current default model and recommendation reason.
-- Actions:
-  - **Re-check** reruns hardware/Ollama detection.
-  - **Download selected model** uses the same explicit disk-checked, streaming `ollama pull` flow.
-  - **Set as default** for an installed/known model writes `default_model` into `chatbot/config.json` (validated); does not edit credentials here.
 
 ---
 
@@ -446,8 +399,6 @@ Report separately for answerable vs unanswerable/conflict subsets:
 - Missing, conflict, service failure/retry, clear chat, two-session isolation, injection attempt in policy text, and invalid model/config cases all behave as specified.
 - Generation experiment presets run, show summary + CSV download, and results are reproducible from saved fixtures/scripts.
 - `tests/test_chatbot.py` unit tests and `smoke.py` pass; README documents setup, model choices/package pulls, config copy, roles, and evaluation commands; limitations (model benchmark external/pending, Gemma judge bias, missing policy scope metadata) documented.
-- First-run Gradio wizard works when config is missing/incomplete: detects OS/RAM/disk/NVIDIA VRAM, recommends the correct model under MiB-adjusted conservative thresholds, validates credentials, handles missing Ollama with instructions + Re-check, streams `ollama pull` output after confirmation, writes config and shows the restart screen; restart launches authenticated app.
-- Staff `System check` panel re-detects specs, shows installed models/recommendation, downloads models, and sets an installed model as default; all actions reject non-admin requests.
 - Detection/recommendation/credential validation unit tests run with mocked Windows and Linux profiles without real hardware/Ollama.
 
 ---

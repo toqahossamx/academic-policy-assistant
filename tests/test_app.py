@@ -104,16 +104,25 @@ class TestAppHelpers(unittest.TestCase):
             built = app.build(example_config())
         self.assertIsInstance(built, gr.Blocks)
 
-    def test_main_routes_to_setup_when_config_missing_or_incomplete(self):
-        setup_app = MagicMock()
-        with (
-            patch("app.runtime_config", side_effect=ConfigError("missing")),
-            patch("app.build_setup_app", return_value=setup_app),
-        ):
-            app.main()
-        setup_app.launch.assert_called_once_with(
-            server_name="127.0.0.1", share=False, show_error=False
-        )
+    def test_main_explains_setup_when_config_is_missing_or_unfinished(self):
+        with tempfile.TemporaryDirectory() as folder:
+            missing = str(Path(folder) / "config.json")
+            unfinished = str(EXAMPLE_CONFIG_PATH)
+            for path, problem in (
+                (missing, "not found"),
+                (unfinished, "example placeholder"),
+            ):
+                with (
+                    self.subTest(path=path),
+                    patch.dict("os.environ", {"CHATBOT_CONFIG": path}),
+                    patch("app.build") as build,
+                    self.assertRaises(SystemExit) as stopped,
+                ):
+                    app.main()
+                message = str(stopped.exception)
+                self.assertIn(problem, message)
+                self.assertIn("chatbot/config.json", message)
+                build.assert_not_called()
 
     def test_main_launches_authenticated_app_with_valid_config(self):
         config = example_config()

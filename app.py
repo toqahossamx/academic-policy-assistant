@@ -1,4 +1,5 @@
 import os
+import sys
 from html import escape
 
 
@@ -9,12 +10,24 @@ from chatbot.chat_view import chat_view
 from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_credentials
 from chatbot.errors import ConfigError
 from chatbot.experiment_view import generation_experiment_view
-from chatbot.onboarding import build_setup_app, system_check_view
 from chatbot.ui_style import CSS, THEME
 from knowledge.api import library, candidates
 from knowledge.index import METHODS, MODELS, STORES, split
 from knowledge.benchmark import compare
 from retrieval.experiment_view import retrieval_experiment_view
+
+
+SETUP_HELP = """
+Policy Desk is not set up yet: {problem}
+
+1. If chatbot/config.json does not exist, copy the example:
+     cp chatbot/config.example.json chatbot/config.json      (Windows: use copy)
+2. Open chatbot/config.json and set both passwords near the top:
+     "auth" > "student" > "password"
+     "auth" > "admin"   > "password"
+3. Check "default_model" further down. It must be a model you downloaded with Ollama.
+
+Then start the app again. The README has the full steps."""
 
 
 def load_layout_config(path=None):
@@ -545,8 +558,6 @@ def build(config=None):
                     retrieval_experiment_view()
                 with gr.Tab("Generation"):
                     generation_experiment_view(require_admin_for_app)
-                with gr.Tab("System check"):
-                    system_check_view(guard=require_admin_for_app, config=config)
 
         def role_update(request: gr.Request = None):
             flags = role_flags(config, request)
@@ -566,11 +577,8 @@ def build(config=None):
 def main():
     try:
         config = runtime_config()
-    except ConfigError:
-        build_setup_app().launch(
-            server_name="127.0.0.1", share=False, show_error=False
-        )
-        return
+    except ConfigError as exc:
+        sys.exit(SETUP_HELP.format(problem=exc))
     build(config).launch(
         server_name="127.0.0.1",
         share=False,

@@ -84,15 +84,6 @@ class OllamaClient:
     def tags(self):
         return self._request("GET", "/api/tags", timeout=self.connect_timeout_s)
 
-    def show(self, model):
-        return self._request(
-            "POST",
-            "/api/show",
-            payload={"model": model},
-            timeout=self.connect_timeout_s,
-            model_tag=model,
-        )
-
     def ps(self):
         return self._request("GET", "/api/ps", timeout=self.connect_timeout_s)
 

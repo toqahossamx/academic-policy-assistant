@@ -194,6 +194,30 @@ class TestConfig(unittest.TestCase):
                 cfg = load_config()
             self.assertEqual(cfg["ollama"]["host"], "http://127.0.0.1:9999")
 
+    def test_ollama_host_forms(self):
+        for value, expected in (
+            ("0.0.0.0", "http://127.0.0.1:11434"),
+            ("0.0.0.0:5000", "http://127.0.0.1:5000"),
+            ("localhost", "http://localhost:11434"),
+            ("https://models.example/", "https://models.example"),
+        ):
+            with (
+                self.subTest(value=value),
+                patch.dict(os.environ, {"OLLAMA_HOST": value}),
+            ):
+                config = load_config(EXAMPLE_CONFIG_PATH)
+                self.assertEqual(config["ollama"]["host"], expected)
+
+    def test_config_saved_by_windows_editors(self):
+        text = EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8")
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_bytes(text.replace("\n", "\r\n").encode("utf-8-sig"))
+            self.assertEqual(load_config(path)["memory"]["max_turns"], 4)
+            path.write_bytes(text.encode("utf-16"))
+            with self.assertRaisesRegex(ConfigError, "plain UTF-8"):
+                load_config(path)
+
     def test_model_helpers(self):
         cfg = load_config(EXAMPLE_CONFIG_PATH)
         self.assertEqual(find_model(cfg, "qwen3.5:4b")["label"], "Qwen3.5 4B")
@@ -272,7 +296,7 @@ class TestOllamaClient(unittest.TestCase):
                 timeout=self.client.rewrite_timeout_s,
             )
 
-    def test_tags_show_ps_endpoints(self):
+    def test_tags_and_ps_endpoints(self):
         calls = []
 
         def fake_urlopen(request, timeout):
@@ -283,13 +307,10 @@ class TestOllamaClient(unittest.TestCase):
 
         with patch("urllib.request.urlopen", side_effect=fake_urlopen):
             self.client.tags()
-            self.client.show("qwen3.5:4b")
             self.client.ps()
 
         self.assertEqual(calls[0][:3], ("GET", "http://127.0.0.1:11434/api/tags", 2))
-        self.assertEqual(calls[1][:3], ("POST", "http://127.0.0.1:11434/api/show", 2))
-        self.assertEqual(json.loads(calls[1][3].decode()), {"model": "qwen3.5:4b"})
-        self.assertEqual(calls[2][:3], ("GET", "http://127.0.0.1:11434/api/ps", 2))
+        self.assertEqual(calls[1][:3], ("GET", "http://127.0.0.1:11434/api/ps", 2))
 
     def test_missing_model_maps_to_actionable_error(self):
         def fail(request, timeout):
@@ -953,7 +974,10 @@ class TestService(unittest.TestCase):
         )
 
     def make_config(self):
-        return load_config(EXAMPLE_CONFIG_PATH)
+        config = load_config(EXAMPLE_CONFIG_PATH)
+        # The example uses the temporary search, which would open the real library.
+        config["retrieval"]["mode"] = "live"
+        return config
 
     def make_service(self, client, retrieve, config=None, clock=None):
         return ChatbotService(

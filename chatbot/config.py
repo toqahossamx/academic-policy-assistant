@@ -59,8 +59,6 @@ def _validate_models(config):
         if tag in seen:
             raise ConfigError(f"Duplicate model tag: {tag}")
         seen.add(tag)
-        if not _is_positive_number(entry.get("size_gb")):
-            raise ConfigError(f"models[{i}].size_gb must be a positive number.")
     if config.get("default_model") not in seen:
         raise ConfigError("default_model must match one of the configured model tags.")
 
@@ -173,13 +171,14 @@ def load_config(path=None):
     """Load JSON config, merge non-secret defaults, apply env overrides and validate."""
     config_path = _resolve_path(path)
     try:
-        raw = json.loads(config_path.read_text(encoding="utf-8"))
+        # Some Windows editors start the file with an invisible marker (a BOM).
+        raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
     except FileNotFoundError as exc:
+        raise ConfigError(f"Config file not found: {config_path}.") from exc
+    except (OSError, ValueError) as exc:
         raise ConfigError(
-            f"Config file not found: {config_path}. Run the first-run setup to create it."
+            f"Could not read {config_path}: {exc}. Save it as plain UTF-8 text."
         ) from exc
-    except (OSError, json.JSONDecodeError) as exc:
-        raise ConfigError(f"Could not read config file {config_path}: {exc}") from exc
     if not isinstance(raw, dict):
         raise ConfigError("Config file must contain a JSON object.")
 
@@ -190,10 +189,12 @@ def load_config(path=None):
 
     host_override = os.environ.get("OLLAMA_HOST")
     if host_override:
-        host_override = host_override.strip()
-        if not host_override.startswith(("http://", "https://")):
-            host_override = "http://" + host_override
-        config["ollama"]["host"] = host_override.rstrip("/")
+        host = host_override.strip().rstrip("/")
+        if not host.startswith(("http://", "https://")):
+            name, _, port = host.partition(":")
+            host = f"http://{name}:{port or 11434}"
+        # Ollama listens on 0.0.0.0, but Windows cannot connect to that address.
+        config["ollama"]["host"] = host.replace("//0.0.0.0", "//127.0.0.1")
 
     return validate_config(config)
 

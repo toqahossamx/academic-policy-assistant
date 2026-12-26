@@ -17,6 +17,7 @@ Sources were collected on 23 December 2026. Open the source before quoting its n
 | **Search again on every message**, and never store old policy answers | An old answer could repeat a deadline that staff have changed | It cannot repeat its last answer word for word |
 | **Remember the last 4 turns** | Enough for "how many days is that?". Guidance suggests 2 to 5 turns [5] [7] | It forgets older messages |
 | **Turn each message into a formal search** | "im broke and cant pay" scored 0.28 against the tuition policy as typed, and 0.73 as "payment of tuition fees" (cutoff 0.30) | One more short model call |
+| **Set up by editing one file**, with no setup wizard | A wizard and a hardware page took about 750 lines, and copying `config.example.json` does the same job | Setup is a little more manual |
 | **Give the model labels (P1, P2), not real policy IDs** | IDs are random, and they changed whether the same question was answered | None |
 
 ## What went wrong, and the fix

@@ -27,29 +27,63 @@ You need Python 3.12, [uv](https://docs.astral.sh/uv/) and [Ollama](https://olla
    | About 8 GB, or no graphics card but 16 GB of RAM | Qwen3.5 4B | `ollama pull qwen3.5:4b` |
    | Less than that | Qwen3.5 2B, which makes more mistakes | `ollama pull qwen3.5:2b` |
 
-3. Start the app and open the link it prints:
+3. Make your settings file by copying the example:
+
+   Linux:
 
    ```bash
-   .venv/bin/python app.py              # Linux
-   .\.venv\Scripts\python.exe app.py    # Windows
+   cp chatbot/config.example.json chatbot/config.json
    ```
 
-4. The first start opens a setup page. Pick your model and choose a student and an admin password. They are saved in `chatbot/config.json`, which stays out of Git.
+   Windows:
 
-5. **Until Member 2's search is ready**, open `chatbot/config.json` and change `"mode": "live"` to `"mode": "sample"`. Without this, every question ends in an error.
+   ```powershell
+   copy chatbot\config.example.json chatbot\config.json
+   ```
 
-6. Start the app again and sign in. The first search downloads a small search model.
+4. Open **`chatbot/config.json`** and change these lines. The passwords are at the top:
+
+   ```json
+   "auth": {
+     "student": { "username": "student", "password": "REPLACE_ME_STUDENT_PASSWORD" },
+     "admin":   { "username": "admin",   "password": "REPLACE_ME_ADMIN_PASSWORD" }
+   }
+   ```
+
+   If you did not download Qwen3.5 9B, also change this line, just below the list of models:
+
+   ```json
+   "default_model": "qwen3.5:9b-q4_K_M"
+   ```
+
+   Git ignores this file, so your passwords stay on your computer.
+
+5. Start the app, open the link it prints and sign in:
+
+   Linux:
+
+   ```bash
+   .venv/bin/python app.py
+   ```
+
+   Windows:
+
+   ```powershell
+   .venv\Scripts\python app.py
+   ```
+
+   If something in the settings file is wrong, the app stops and tells you what to fix. The first search downloads a small search model.
 
 The library starts empty, so sign in as admin and add a policy before asking anything.
 
 ## Use it
 
 - **Student account:** the chat only.
-- **Admin account:** the chat, plus Policies, Test search and Experiments. Experiments > System check shows your hardware and installed models.
+- **Admin account:** the chat, plus Policies, Test search and Experiments.
 
 Keep the app on your own computer. The login is simple, and it is not built to be put online.
 
-While changing code, this restarts the app whenever you save (use `.venv\Scripts\` on Windows):
+While changing code, this restarts the app whenever you save. On Windows, write `.venv\Scripts\` instead of `.venv/bin/`, here and below.
 
 ```bash
 .venv/bin/watchfiles --filter python ".venv/bin/python app.py" app.py chatbot knowledge retrieval
@@ -72,7 +106,7 @@ While changing code, this restarts the app whenever you save (use `.venv\Scripts
 ## How the parts connect
 
 - `knowledge.api.candidates(query, limit)` returns a ranked list of passages with `policy_id`, `version` (integer), `passage_id`, `title`, `category` and `text`. An empty list means nothing passed the provisional 0.30 cutoff. An exception means the search failed.
-- `retrieval.retrieve(query, budget)` is still to be written by Member 2. It returns `{"status": "found" | "missing" | "conflict", "passages": [...]}`, and must be importable with `from retrieval import retrieve`. `budget` is the most characters of policy text to return. Then set `"mode"` back to `"live"`.
+- `retrieval.retrieve(query, budget)` is still to be written by Member 2. It returns `{"status": "found" | "missing" | "conflict", "passages": [...]}`, and must be importable with `from retrieval import retrieve`. `budget` is the most characters of policy text to return. Then change `"mode"` in `chatbot/config.json` from `"sample"`, the temporary search, to `"live"`.
 - `chatbot.service.answer(question, session_id)` returns `{"answer", "citations"}`, and `clear_session(session_id)` forgets that chat.
 - `app.admin_view()` returns the load callback, input and outputs used in `build()`. Every staff callback checks for the admin account.
 
@@ -99,7 +133,6 @@ Results go to `experiments/chatbot/results/` and appear under Experiments > Gene
 - It can still refuse a question it should answer, or miss a rule. Students should confirm important decisions with the policy office.
 - It was tested on 20 made-up questions and 5 short conversations. See `docs/chatbot-docs/decisions.md` for the results and the reasons behind the design.
 - The temporary search does not check for conflicts between policies. The model may notice one, but this is not guaranteed.
-- Only NVIDIA graphics memory is detected automatically.
 
 ## Search evidence and limits
 
