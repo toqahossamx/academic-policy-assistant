@@ -1,3 +1,4 @@
+import threading
 import unittest
 
 import gradio as gr
@@ -46,32 +47,24 @@ class TestChatViewHelpers(unittest.TestCase):
             "model": "qwen3.5:9b-q4_K_M",
             "missing": [],
         }
-        text = render_reply(detail, self.config)
-        self.assertIn("Rule one [P2]. Rule two [P1].", text)
-        self.assertIn("> [P2] **Exam clash**, version 1 (passage EX-02-v1-01)", text)
-        self.assertIn("> [P1] **Exam absence**, version 2 (passage EX-01-v2-01)", text)
-        self.assertIn("*Answered by Qwen3.5 9B*", text)
+        detail["sources"][0]["quote"] = "Report a clash."
+        text = render_reply(detail)
+        # Numbered in the order the sources are listed, whatever the passage labels were.
+        self.assertIn("Rule one [1]. Rule two [2].", text)
+        self.assertIn("> [1] **Exam clash**, version 1\n> Report a clash.", text)
+        self.assertIn("> [2] **Exam absence**, version 2", text)
+        self.assertNotIn("[P", text)
         self.assertNotIn("<script", text)
 
-        partial = dict(
-            detail,
-            status="partial",
-            missing=["Hospital exception not found."],
-        )
-        text = render_reply(partial, self.config)
-        self.assertIn("**Missing:** Hospital exception not found.", text)
+        one = dict(detail, answer="Rule two [P1].", sources=detail["sources"][1:])
+        self.assertTrue(render_reply(one).startswith("Rule two.\n\n> **Exam absence**"))
 
-        missing = {
-            "status": "insufficient",
-            "answer": "No rule.",
-            "citations": [],
-            "sources": [],
-            "passage_labels": {},
-            "model": None,
-            "missing": [],
-        }
-        text = render_reply(missing, self.config)
-        self.assertEqual(text, "No rule.")
+        partial = dict(detail, status="partial", missing=["Hospital exception."])
+        self.assertIn("*Not covered by the policy: Hospital exception.*", render_reply(partial))
+
+        conflict = dict(detail, status="conflict", answer="They disagree.")
+        self.assertEqual(render_reply(conflict), "They disagree.")
+        self.assertEqual(render_reply({"status": "chat", "answer": "Hey!"}), "Hey!")
 
     def test_render_escapes_source_metadata(self):
         detail = {
@@ -90,9 +83,10 @@ class TestChatViewHelpers(unittest.TestCase):
             "model": "qwen3.5:4b",
             "missing": [],
         }
-        text = render_reply(detail, self.config)
+        detail["sources"][0]["quote"] = "Do <b>this</b>"
+        text = render_reply(detail)
         self.assertIn("\\[bad\\](https://evil.example)", text)
-        self.assertIn("P\\<1\\>", text)
+        self.assertIn("Do \\<b\\>this", text)
 
     def test_friendly_error(self):
         missing = friendly_error(ModelNotInstalled("qwen3.5:4b"))
@@ -105,14 +99,7 @@ class TestChatViewHelpers(unittest.TestCase):
         self.assertNotIn("boom", other)
         self.assertIn("Something went wrong", other)
 
-    def test_event_stream_sync_and_progress(self):
-        class SyncService:
-            def respond(self, question, session_id, progress=None):
-                return {"answer": "ok"}
-
-        events = list(_event_stream(SyncService(), "Q", "s", False))
-        self.assertEqual(events, [("result", {"answer": "ok"})])
-
+    def test_event_stream(self):
         class ProgressService:
             def respond(self, question, session_id, progress=None):
                 if progress:
@@ -120,7 +107,7 @@ class TestChatViewHelpers(unittest.TestCase):
                     progress("Checking quotes and sources")
                 return {"answer": "progress ok"}
 
-        events = list(_event_stream(ProgressService(), "Q", "s", True))
+        events = list(_event_stream(ProgressService(), "Q", "s"))
         self.assertEqual(
             events,
             [
@@ -134,7 +121,7 @@ class TestChatViewHelpers(unittest.TestCase):
             def respond(self, question, session_id, progress=None):
                 raise ServiceUnavailable("down")
 
-        events = list(_event_stream(FailingService(), "Q", "s", True))
+        events = list(_event_stream(FailingService(), "Q", "s"))
         self.assertEqual(len(events), 1)
         self.assertEqual(events[0][0], "error")
         self.assertIsInstance(events[0][1], ServiceUnavailable)
@@ -153,8 +140,6 @@ class TestChatViewHelpers(unittest.TestCase):
                 "retry",
                 "clear",
                 "model",
-                "show_progress",
-                "status",
                 "session_id",
                 "pending",
                 "on_submit",
@@ -192,6 +177,7 @@ class TestChatViewHelpers(unittest.TestCase):
                 self.fail = fail
                 self.progress_events = progress_events
                 self.cleared = []
+                self.forgot = threading.Event()
                 self.models = []
 
             def respond(self, question, session_id, progress=None):
@@ -203,6 +189,7 @@ class TestChatViewHelpers(unittest.TestCase):
 
             def clear_session(self, session_id):
                 self.cleared.append(session_id)
+                self.forgot.set()
 
             def set_model(self, session_id, model):
                 self.models.append((session_id, model))
@@ -210,70 +197,58 @@ class TestChatViewHelpers(unittest.TestCase):
         service = FakeService()
         with gr.Blocks():
             components = chat_view(self.config, service=service)
-        submitted = list(
-            components["on_submit"](
-                "When should I report?", [], "sid-1", "qwen3.5:9b-q4_K_M", False
-            )
-        )
+        tag = "qwen3.5:9b-q4_K_M"
+        submitted = list(components["on_submit"]("When should I report?", [], "sid-1", tag))
+        self.assertEqual(submitted[0][0][-1]["role"], "user")
         final_history = submitted[-1][0]
-        self.assertEqual(final_history[0]["role"], "user")
-        self.assertEqual(final_history[1]["role"], "assistant")
-        self.assertIn("Report within 3 days [P1].", final_history[1]["content"])
-        self.assertIn("[P1] **Exam absence**", final_history[1]["content"])
-        self.assertEqual(submitted[-1][1], "")
-        self.assertEqual(submitted[-1][3], "")
-        self.assertFalse(submitted[-1][4].get("visible", True))
+        self.assertEqual([m["role"] for m in final_history], ["user", "assistant"])
+        self.assertIn("Report within 3 days.", final_history[1]["content"])
+        self.assertIn("**Exam absence**", final_history[1]["content"])
+        self.assertEqual(submitted[-1][1:3], ("", ""))
+        self.assertFalse(submitted[-1][3].get("visible", True))
+
+        empty = list(components["on_submit"]("  ", [], "sid-1", tag))
+        self.assertEqual(empty[-1][0], [])
 
         event = type("Event", (), {"value": {"text": "Can I drop a course?"}})()
-        example = list(
-            components["on_example"](event, [], "sid-1", "qwen3.5:9b-q4_K_M", False)
-        )
+        example = list(components["on_example"](event, [], "sid-1", tag))
         self.assertEqual(example[-1][0][0]["content"], "Can I drop a course?")
         self.assertEqual(len(example[-1][0]), 2)
-
-        retry_events = list(
-            components["on_retry"](
-                "Retry me?", [], "sid-1", "qwen3.5:9b-q4_K_M", False
-            )
-        )
-        self.assertEqual(len(retry_events[-1][0]), 1)
-        self.assertEqual(retry_events[-1][0][0]["role"], "assistant")
-        self.assertEqual(retry_events[-1][3], "")
 
         failing = FakeService(fail=True)
         with gr.Blocks():
             fail_components = chat_view(self.config, service=failing)
-        failed = list(
-            fail_components["on_submit"](
-                "Broken?", [], "sid-2", "qwen3.5:9b-q4_K_M", False
-            )
-        )
+        failed = list(fail_components["on_submit"]("Broken?", [], "sid-2", tag))
         self.assertIn("temporarily unavailable", failed[-1][0][-1]["content"])
-        self.assertEqual(failed[-1][3], "Broken?")
-        self.assertTrue(failed[-1][4].get("visible"))
+        self.assertEqual(failed[-1][2], "Broken?")
+        self.assertTrue(failed[-1][3].get("visible"))
 
-        progress_service = FakeService(progress_events=True)
+        # Retrying replaces the error message with the answer.
+        retried = list(components["on_retry"]("Broken?", failed[-1][0], "sid-2", tag))
+        self.assertEqual([m["role"] for m in retried[-1][0]], ["user", "assistant"])
+        self.assertIn("Report within 3 days.", retried[-1][0][1]["content"])
+        self.assertEqual(retried[-1][2], "")
+
+        slow = FakeService(progress_events=True)
         with gr.Blocks():
-            progress_components = chat_view(self.config, service=progress_service)
-        progress_events = list(
-            progress_components["on_submit"](
-                "Progress?", [], "sid-3", "qwen3.5:9b-q4_K_M", True
-            )
-        )
-        statuses = [event[2] for event in progress_events if event[2]]
-        self.assertTrue(any("Searching current policies" in s for s in statuses))
-        self.assertEqual(progress_events[-1][2], "")
+            slow_components = chat_view(self.config, service=slow)
+        bubbles = [
+            event[0][-1]["content"]
+            for event in slow_components["on_submit"]("Progress?", [], "sid-3", tag)
+        ]
+        self.assertIn("*Searching current policies…*", bubbles)
+        self.assertNotIn("Searching", bubbles[-1])
 
         cleared = components["on_clear"]("sid-1")
+        self.assertTrue(service.forgot.wait(2))
         self.assertEqual(service.cleared, ["sid-1"])
-        self.assertEqual(cleared[0], [])
-        self.assertEqual(cleared[3], "")
-        self.assertNotEqual(cleared[4], "sid-1")
-        self.assertFalse(cleared[5].get("visible", True))
+        self.assertEqual(cleared[:3], ([], "", ""))
+        self.assertFalse(cleared[3].get("visible", True))
+        self.assertNotIn(cleared[4], ("", "sid-1"))
 
         service.models.clear()
         for handler in ("on_submit", "on_retry"):
-            list(components[handler]("Again?", [], cleared[4], "qwen3.5:4b", False))
+            list(components[handler]("Again?", [], cleared[4], "qwen3.5:4b"))
         self.assertEqual(service.models, [(cleared[4], "qwen3.5:4b")] * 2)
 
 

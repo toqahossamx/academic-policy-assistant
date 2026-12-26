@@ -2,6 +2,7 @@
 
 import logging
 import queue
+import re
 import threading
 import uuid
 
@@ -34,31 +35,32 @@ def _escape_md(text):
     )
 
 
-def render_reply(detail, config):
-    labels = {entry["tag"]: entry["label"] for entry in config["models"]}
-    lines = [detail.get("answer", "")]
-    if detail.get("status") == "partial" and detail.get("missing"):
-        missing = "; ".join(_escape_md(item) for item in detail["missing"])
-        lines.append(f"**Missing:** {missing}")
+def render_reply(detail):
+    """Show the reply, then the exact policy text behind it."""
+    answer = detail.get("answer", "")
+    labels = {
+        passage_id: label
+        for label, passage_id in (detail.get("passage_labels") or {}).items()
+    }
     sources = detail.get("sources") or []
-    if sources:
-        inverse_labels = {
-            passage_id: label
-            for label, passage_id in (detail.get("passage_labels") or {}).items()
-        }
-        source_lines = []
-        for index, source in enumerate(sources, 1):
-            label = inverse_labels.get(source["passage_id"])
-            prefix = f"[{label}] " if label else f"{index}. "
-            source_lines.append(
-                f"> {prefix}**{_escape_md(source['title'])}**, version {source['version']} "
-                f"(passage {_escape_md(source['passage_id'])})"
-            )
-        lines.append("\n>\n".join(source_lines))
-    model = detail.get("model")
-    if model:
-        lines.append(f"*Answered by {labels.get(model, model).removesuffix(' (Default)')}*")
-    return "\n\n".join(line for line in lines if line)
+    if detail.get("status") == "conflict":
+        sources = []  # the reply already quotes each policy
+    lines = []
+    for number, source in enumerate(sources, 1):
+        # One source needs no number; several are numbered in the order shown.
+        marker = f"[{number}] " if len(sources) > 1 else ""
+        label = labels.get(source["passage_id"])
+        if label:
+            answer = answer.replace(f"[{label}]", marker.strip())
+        quote = f"\n> {_escape_md(source['quote'])}" if source.get("quote") else ""
+        lines.append(
+            f"> {marker}**{_escape_md(source['title'])}**, version {source['version']}{quote}"
+        )
+    parts = [re.sub(r" +([.,!?])", r"\1", answer).strip(), "\n>\n".join(lines)]
+    if detail.get("status") == "partial" and detail.get("missing"):
+        missing = "; ".join(_escape_md(item).rstrip(".") for item in detail["missing"])
+        parts.append(f"*Not covered by the policy: {missing}.*")
+    return "\n\n".join(filter(None, parts))
 
 
 def friendly_error(exc):
@@ -72,39 +74,24 @@ def friendly_error(exc):
     return "Something went wrong while answering. Please try again with Retry."
 
 
-def _event_stream(service_obj, question, session_id, show_progress):
-    if not show_progress:
-        try:
-            yield "result", service_obj.respond(question, session_id)
-        except Exception as exc:
-            yield "error", exc
-        return
+def _event_stream(service, question, session_id):
+    """Run the service in a thread so its progress can be shown while it works."""
     events = queue.Queue()
-    outcome = {}
-
-    def progress(stage):
-        events.put(("status", stage))
 
     def worker():
         try:
-            outcome["detail"] = service_obj.respond(
-                question, session_id, progress=progress
+            detail = service.respond(
+                question, session_id, progress=lambda stage: events.put(("status", stage))
             )
+            events.put(("result", detail))
         except Exception as exc:
-            outcome["error"] = exc
-        finally:
-            events.put(("done", None))
+            events.put(("error", exc))
 
     threading.Thread(target=worker, daemon=True).start()
     while True:
         kind, payload = events.get()
-        if kind == "status":
-            yield kind, payload
-        elif kind == "done":
-            if "error" in outcome:
-                yield "error", outcome["error"]
-            else:
-                yield "result", outcome["detail"]
+        yield kind, payload
+        if kind != "status":
             return
 
 
@@ -115,15 +102,10 @@ def chat_view(config, service=None):
         return service if service is not None else get_service()
 
     with gr.Column(elem_id="chat-view"):
-        if config["retrieval"]["mode"] == "sample":
-            gr.Markdown(
-                "*Temporary search: relevance and conflict checks are not connected yet.*",
-                elem_id="chat-note",
-            )
         chatbot = gr.Chatbot(
             type="messages",
             show_label=False,
-            height="calc(100dvh - 300px)",
+            height="calc(100dvh - 240px)",
             min_height=260,
             layout="bubble",
             placeholder="## Ask about a policy\nEvery answer comes from a current policy and shows you which one.",
@@ -133,7 +115,6 @@ def chat_view(config, service=None):
             show_copy_button=True,
             elem_id="policy-chat",
         )
-        status_line = gr.Markdown("", elem_id="chat-status")
         # One line, so Enter sends and Shift+Enter adds a new line.
         message = gr.Textbox(
             show_label=False,
@@ -141,13 +122,14 @@ def chat_view(config, service=None):
             placeholder="Ask in your own words",
             lines=1,
             max_lines=6,
+            max_length=1000,
             submit_btn=True,
             autofocus=True,
             elem_id="question",
         )
         with gr.Row(elem_id="chat-tools"):
             retry = gr.Button("Retry", variant="primary", size="sm", visible=False)
-            clear = gr.Button("Clear chat", size="sm")
+            clear = gr.Button("New chat", size="sm")
             model = gr.Dropdown(
                 choices=model_options(config),
                 value=config["default_model"],
@@ -155,9 +137,6 @@ def chat_view(config, service=None):
                 container=False,
                 interactive=True,
                 elem_id="chat-model",
-            )
-            show_progress = gr.Checkbox(
-                value=True, label="Show progress", container=False
             )
     session_id = gr.State(value="")
     pending = gr.State(value="")
@@ -174,120 +153,69 @@ def chat_view(config, service=None):
             exc_info=(type(exc), exc, exc.__traceback__),
         )
 
-    def submit(question, history, sid, selected_model, progress_on, request: gr.Request = None):
+    def reply(question, history, sid, selected_model):
+        """Answer the question at the end of `history`."""
+        try:
+            svc = resolve_service()
+            svc.set_model(sid, selected_model)
+            for kind, payload in _event_stream(svc, question, sid):
+                if kind == "status":
+                    pending_bubble = {"role": "assistant", "content": f"*{payload}…*"}
+                    yield history + [pending_bubble], "", "", gr.update(visible=False), sid
+                elif kind == "result":
+                    bubble = {"role": "assistant", "content": render_reply(payload)}
+                    yield history + [bubble], "", "", gr.update(visible=False), sid
+                else:
+                    raise payload
+        except Exception as exc:
+            log_error(exc)
+            bubble = {"role": "assistant", "content": friendly_error(exc)}
+            yield history + [bubble], "", question, gr.update(visible=True), sid
+
+    def submit(question, history, sid, selected_model, request: gr.Request = None):
         question = (question or "").strip()
         sid = resolve_session_id(sid, request)
-        if not question:
-            gr.Warning("Enter a question first.")
-            yield history, question, "", "", gr.update(), sid
-            return
         history = list(history or [])
+        if not question:
+            yield history, "", "", gr.update(), sid
+            return
         history.append({"role": "user", "content": question})
-        yield history, "", "", "", gr.update(visible=False), sid
-        try:
-            svc = resolve_service()
-            svc.set_model(sid, selected_model)
-            for kind, payload in _event_stream(svc, question, sid, progress_on):
-                if kind == "status":
-                    yield history, "", f"*{payload}…*", "", gr.update(visible=False), sid
-                elif kind == "result":
-                    history = history + [
-                        {"role": "assistant", "content": render_reply(payload, config)}
-                    ]
-                    yield history, "", "", "", gr.update(visible=False), sid
-                else:
-                    log_error(payload)
-                    error_text = friendly_error(payload)
-                    history = history + [
-                        {"role": "assistant", "content": error_text}
-                    ]
-                    yield history, "", "", question, gr.update(visible=True), sid
-        except Exception as exc:
-            log_error(exc)
-            history = history + [
-                {"role": "assistant", "content": friendly_error(exc)}
-            ]
-            yield history, "", "", question, gr.update(visible=True), sid
+        yield history, "", "", gr.update(visible=False), sid
+        yield from reply(question, history, sid, selected_model)
 
     def submit_example(
-        event: gr.SelectData, history, sid, selected_model, progress_on, request: gr.Request = None
+        event: gr.SelectData, history, sid, selected_model, request: gr.Request = None
     ):
-        yield from submit(
-            event.value["text"], history, sid, selected_model, progress_on, request
-        )
+        yield from submit(event.value["text"], history, sid, selected_model, request)
 
-    def retry_failed(pending_question, history, sid, selected_model, progress_on, request: gr.Request = None):
-        question = (pending_question or "").strip()
+    def retry_failed(question, history, sid, selected_model, request: gr.Request = None):
         sid = resolve_session_id(sid, request)
         history = list(history or [])
-        if not question:
-            gr.Warning("No failed question to retry.")
-            yield history, "", "", "", gr.update(visible=False), sid
-            return
-        if progress_on:
-            yield history, "", "Retrying…", question, gr.update(visible=True), sid
-        else:
-            yield history, "", "", question, gr.update(visible=True), sid
+        if history and history[-1]["role"] == "assistant":
+            history.pop()  # the error message
+        yield from reply(question, history, sid, selected_model)
+
+    def clear_chat(sid):
+        if isinstance(sid, str) and sid.strip():
+            # Clearing waits for a reply in progress, so do not hold up the screen.
+            threading.Thread(target=forget, args=(sid,), daemon=True).start()
+        return [], "", "", gr.update(visible=False), uuid.uuid4().hex
+
+    def forget(sid):
         try:
-            svc = resolve_service()
-            svc.set_model(sid, selected_model)
-            for kind, payload in _event_stream(svc, question, sid, progress_on):
-                if kind == "status":
-                    yield history, "", f"*{payload}…*", question, gr.update(visible=True), sid
-                elif kind == "result":
-                    history = history + [
-                        {"role": "assistant", "content": render_reply(payload, config)}
-                    ]
-                    yield history, "", "", "", gr.update(visible=False), sid
-                else:
-                    log_error(payload)
-                    error_text = friendly_error(payload)
-                    history = history + [
-                        {"role": "assistant", "content": error_text}
-                    ]
-                    yield history, "", "", question, gr.update(visible=True), sid
+            resolve_service().clear_session(sid)
         except Exception as exc:
             log_error(exc)
-            history = history + [
-                {"role": "assistant", "content": friendly_error(exc)}
-            ]
-            yield history, "", "", question, gr.update(visible=True), sid
 
-    def clear_chat(sid, request: gr.Request = None):
-        old_id = sid if isinstance(sid, str) and sid.strip() else None
-        if old_id:
-            try:
-                resolve_service().clear_session(old_id)
-            except Exception as exc:
-                log_error(exc)
-                gr.Warning("Could not clear the chat. Please try again.")
-        new_id = uuid.uuid4().hex
-        return [], "", "", "", new_id, gr.update(visible=False)
-
-    submit_outputs = [chatbot, message, status_line, pending, retry, session_id]
-    message.submit(
-        submit,
-        inputs=[message, chatbot, session_id, model, show_progress],
-        outputs=submit_outputs,
-        show_progress="hidden",
-    )
-    chatbot.example_select(
-        submit_example,
-        inputs=[chatbot, session_id, model, show_progress],
-        outputs=submit_outputs,
-        show_progress="hidden",
-    )
-    retry.click(
-        retry_failed,
-        inputs=[pending, chatbot, session_id, model, show_progress],
-        outputs=submit_outputs,
-        show_progress="hidden",
-    )
+    outputs = [chatbot, message, pending, retry, session_id]
+    shared = {"outputs": outputs, "show_progress": "hidden", "concurrency_limit": 8}
+    running = [
+        message.submit(submit, [message, chatbot, session_id, model], **shared),
+        chatbot.example_select(submit_example, [chatbot, session_id, model], **shared),
+        retry.click(retry_failed, [pending, chatbot, session_id, model], **shared),
+    ]
     clear.click(
-        clear_chat,
-        inputs=[session_id],
-        outputs=[chatbot, message, status_line, pending, session_id, retry],
-        show_progress="hidden",
+        clear_chat, [session_id], outputs, show_progress="hidden", cancels=running
     )
     return {
         "chatbot": chatbot,
@@ -295,8 +223,6 @@ def chat_view(config, service=None):
         "retry": retry,
         "clear": clear,
         "model": model,
-        "show_progress": show_progress,
-        "status": status_line,
         "session_id": session_id,
         "pending": pending,
         "on_submit": submit,

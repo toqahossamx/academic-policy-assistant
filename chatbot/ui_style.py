@@ -164,7 +164,6 @@ footer { display: none !important; }
   font-size: 14px; font-style: normal; overflow-wrap: anywhere;
 }
 #policy-chat em { font-size: 13px; font-style: normal; color: var(--body-text-color-subdued); }
-#chat-status { min-height: 20px; font-size: 14px; color: var(--body-text-color-subdued); }
 #question { background: transparent !important; border-radius: 14px; overflow: visible !important; }
 #question .input-container {
   align-items: flex-end; padding: 6px;
@@ -183,7 +182,6 @@ footer { display: none !important; }
 #question .submit-button:hover { background: var(--button-primary-background-fill-hover); }
 #chat-tools { align-items: center; justify-content: flex-start; gap: 16px; }
 #chat-tools > :last-child { margin-left: auto; }
-#chat-note em { font-size: 13px; font-style: normal; color: var(--body-text-color-subdued); }
 #chat-tools > * { flex: 0 0 auto !important; width: auto !important; min-width: 0 !important; }
 #chat-model { width: 230px !important; }
 
@@ -192,6 +190,6 @@ footer { display: none !important; }
   .card { padding: 16px !important; }
   #profile-badge .who { display: none; }
   #chat-tools { flex-wrap: wrap; }
-  #policy-chat { height: calc(100dvh - 356px) !important; }
+  #policy-chat { height: calc(100dvh - 250px) !important; }
 }
 """

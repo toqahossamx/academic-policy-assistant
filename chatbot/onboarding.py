@@ -681,6 +681,12 @@ def system_check_view(path=None, guard=None, config=None):
     with gr.Column(elem_classes="card"):
         gr.Markdown(
             "## System check\nDetected hardware, Ollama status and local model downloads."
+            + (
+                "\n\nThe chat uses a temporary policy search. "
+                "Relevance and conflict checks are not connected yet."
+                if initial_config["retrieval"]["mode"] == "sample"
+                else ""
+            )
         )
         summary = gr.Markdown("Click **Re-check** to inspect this machine.")
         model = gr.Dropdown(
