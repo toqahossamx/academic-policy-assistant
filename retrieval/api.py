@@ -38,7 +38,11 @@ def retrieve(query, budget, top_k=3, search=None, min_score=-6.0):
         ranked = sorted(zip(rerank_scores(query, found), found),
                         key=lambda pair: pair[0], reverse=True)
         found = [p for score, p in ranked if score >= min_score]
-
+    pair = next((c for c in combinations(found, 2) if conflicting(*c)), None)
+    if pair:  # check before the size limit can drop one side
+        fits = sum(len(p["text"]) for p in pair) <= budget
+        return {"status": "conflict", "passages": list(pair) if fits else []}
+			
     selected, seen, used = [], set(), 0
     for p in found:
         text = p["text"]
