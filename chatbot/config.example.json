@@ -46,7 +46,7 @@
     "rewrite_num_predict": 120
   },
   "retrieval": {
-    "mode": "sample",
+    "mode": "live",
     "budget": 6000
   },
   "memory": {

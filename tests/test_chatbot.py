@@ -67,6 +67,7 @@ from chatbot.validation import (
     validate_retrieval_result,
 )
 from experiments.chatbot import run_eval
+from retrieval.api import retrieve
 
 
 def write_config(path, data):
@@ -980,8 +981,6 @@ class TestService(unittest.TestCase):
 
     def make_config(self):
         config = load_config(EXAMPLE_CONFIG_PATH)
-        # The example uses the temporary search, which would open the real library.
-        config["retrieval"]["mode"] = "live"
         config["default_model"] = "qwen3.5:9b-q4_K_M"
         return config
 
@@ -1495,6 +1494,23 @@ class TestService(unittest.TestCase):
         with patch("retrieval.api.retrieve", side_effect=RuntimeError("model missing")):
             with self.assertRaises(RetrievalUnavailable):
                 service.respond("When should I report a missed exam?", "s2")
+
+    def test_conflict_from_member_2_always_has_both_policies(self):
+        first = sample_passage(text="Pay tuition by the end of week 2 of the term.")
+        second = sample_passage(
+            pid="EX-09-v1-01",
+            policy_id="EX-09",
+            text="Pay tuition by the end of week 4 of the term.",
+        )
+        with patch("retrieval.api.rerank_scores", return_value=[1.0, 0.5]):
+            for budget in (6000, 60):  # 60 is too small for both
+                with self.subTest(budget=budget):
+                    result = retrieve(
+                        "tuition", budget, search=lambda query, limit: [first, second]
+                    )
+                    checked = validate_retrieval_result(result)
+                    self.assertEqual(checked["status"], "conflict")
+                    self.assertEqual(len(checked["passages"]), 2)
 
     def test_sample_mode_uses_library_search(self):
         cfg = self.make_config()

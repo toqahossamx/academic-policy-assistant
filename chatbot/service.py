@@ -206,7 +206,7 @@ class ChatbotService:
         }
 
     def _sample_retrieve(self, query, budget):
-        # shortcut: no relevance or conflict checks, use "live" once Member 2's retrieve() exists
+        # Backup without Ledia's ranking model: no relevance or conflict checks.
         from knowledge.api import candidates
 
         passages = prepare_passages(candidates(query, 3), budget=budget)
