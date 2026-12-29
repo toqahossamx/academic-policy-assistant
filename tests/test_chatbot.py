@@ -1236,10 +1236,6 @@ class TestService(unittest.TestCase):
         self.assertEqual(ctx.exception.code, "retrieval_unavailable")
         self.assertEqual(service.sessions.turns("s1"), [])
 
-        with self.assertRaises(RetrievalUnavailable) as ctx:
-            self.make_service(FakeClient(), None).answer("Q1?", "s1")
-        self.assertEqual(ctx.exception.code, "retrieval_unavailable")
-
         service2 = self.make_service(
             FakeClient(ServiceUnavailable("down")),
             retrieval_sequence({"status": "found", "passages": [self.p1]}),
@@ -1486,6 +1482,19 @@ class TestService(unittest.TestCase):
         self.assertEqual(
             turns[1].standalone_query, "How many days to report a missed exam?"
         )
+
+    def test_live_mode_uses_member_2_retrieve(self):
+        client = FakeClient(chat_response(sample_output()))
+        service = self.make_service(client, None)
+        found = {"status": "found", "passages": [self.p1]}
+        with patch("retrieval.api.retrieve", return_value=found) as retrieve:
+            detail = service.respond("When should I report a missed exam?", "s1")
+        retrieve.assert_called_once_with("When should I report a missed exam?", 6000)
+        self.assertEqual(detail["citations"], ["EX-01-v1-01"])
+
+        with patch("retrieval.api.retrieve", side_effect=RuntimeError("model missing")):
+            with self.assertRaises(RetrievalUnavailable):
+                service.respond("When should I report a missed exam?", "s2")
 
     def test_sample_mode_uses_library_search(self):
         cfg = self.make_config()

@@ -3,7 +3,6 @@
 import threading
 import time
 from dataclasses import dataclass
-from importlib import import_module
 from itertools import zip_longest
 
 from .config import find_model, load_config, resolve_model
@@ -214,12 +213,8 @@ class ChatbotService:
         return {"status": "found" if passages else "missing", "passages": passages}
 
     def _live_retrieve(self, query, budget):
-        module = import_module("retrieval")
-        retrieve = getattr(module, "retrieve", None)
-        if not callable(retrieve):
-            raise RetrievalUnavailable(
-                "Member 2 retrieval.retrieve(query, budget) is not implemented yet."
-            )
+        from retrieval.api import retrieve
+
         return retrieve(query, budget)
 
     def _retrieve(self, query):
