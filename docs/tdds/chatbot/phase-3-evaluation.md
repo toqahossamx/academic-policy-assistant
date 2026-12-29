@@ -153,5 +153,5 @@ Question 5 is only half covered, so `partial` counts as an answer. Question 12 i
 **Limits to state in the report:**
 - Twenty questions show large differences, not small ones.
 - Scoring checks the listed facts only. Read the replies in the CSV before quoting a number, because an extra wrong sentence could go unnoticed.
-- Results use the temporary search. Run the comparisons again when Member 2's `retrieve()` replaces it.
+- The saved `before` and `after` results used Toqa's search directly. Runs from 29 December 2026 on also use Ledia's `retrieve()`, like the app, so do not compare them directly.
 - Policies are made up and short; real ones will be harder.

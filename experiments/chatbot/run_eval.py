@@ -20,7 +20,7 @@ from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, model_tags
 from chatbot.errors import ServiceUnavailable
 from chatbot.ollama import OllamaClient
 from chatbot.service import ChatbotService
-from chatbot.validation import prepare_passages
+from retrieval.api import retrieve as find_evidence
 
 HERE = Path(__file__).parent
 RESULTS = HERE / "results"
@@ -154,8 +154,7 @@ def build_service(config, client, library, setup, seed):
     config["generation"]["seed"] = seed
 
     def retrieve(query, budget):
-        passages = prepare_passages(library.search(query, 3), budget=budget)
-        return {"status": "found" if passages else "missing", "passages": passages}
+        return find_evidence(query, budget, search=library.search)
 
     service = ChatbotService(config, client=client, retrieve_fn=retrieve)
     service.eval_prompt = prompt
@@ -230,9 +229,9 @@ def run(preset, repeats, label, client, config, write):
                 continue
             print(f"\n{model}, {prompt} prompt, memory {memory}")
             client.unload_others(model)
-            # Load the model first so load time is not counted.
+            # A policy question loads the AI and ranking models, so that is not timed.
             build_service(config, client, shared, setup, SEEDS[0]).respond(
-                "warm up", "w"
+                "When should I report a missed exam?", "w"
             )
             size = model_gb(client, model)
             for seed in SEEDS[:repeats]:

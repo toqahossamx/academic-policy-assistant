@@ -1963,6 +1963,16 @@ class TestEvaluation(unittest.TestCase):
         )
         self.assertTrue(delete.kwargs["delete"])
 
+    def test_evaluation_uses_the_same_search_as_the_app(self):
+        library = MagicMock()
+        setup = ("qwen3.5:2b", "few_shot", "on")
+        config = load_config(EXAMPLE_CONFIG_PATH)
+        service = run_eval.build_service(config, None, library, setup, 42)
+        with patch.object(run_eval, "find_evidence") as find:
+            find.return_value = {"status": "missing", "passages": []}
+            service._retrieve("missed exam")
+        find.assert_called_once_with("missed exam", 6000, search=library.search)
+
     def test_cases_are_complete(self):
         data = json.loads((run_eval.HERE / "cases.json").read_text(encoding="utf-8"))
         titles = {policy["title"] for policy in data["policies"]}
