@@ -1,0 +1,41 @@
+﻿
+WITHOUT reranker
+Right rule found: 7/7
+Correctly said missing: 1/3
+Median time: 0.018 seconds
+Mistakes:
+  How much is the late exam fee? -> got ['minimum attendance', 'tuition payment', 'exam absence']
+  How do I apply for a scholarship? -> got ['tuition payment']
+
+cut-off 0
+Right rule found: 4/7
+Correctly said missing: 3/3
+Median time: 0.051 seconds
+Mistakes:
+  I was sick on my test day. What is the deadline to tell someone? -> got nothing
+  How many lectures can I skip? -> got nothing
+  Does a doctor's note excuse low attendance? -> got nothing
+
+cut-off -3
+Right rule found: 5/7
+Correctly said missing: 3/3
+Median time: 0.100 seconds
+Mistakes:
+  I was sick on my test day. What is the deadline to tell someone? -> got nothing
+  How many lectures can I skip? -> got nothing
+
+cut-off -6
+Right rule found: 6/7
+Correctly said missing: 3/3
+Median time: 0.110 seconds
+Mistakes:
+  How many lectures can I skip? -> got nothing
+Keep 1: right rule 6/7, missing 3/3, average text 30 characters
+Keep 3: right rule 6/7, missing 3/3, average text 30 characters
+Keep 5: right rule 6/7, missing 3/3, average text 30 characters
+Semantic, no reranker: right 7/7, missing 1/3, 0.020 s
+Semantic, reranker: right 6/7, missing 3/3, 0.049 s
+BM25, no reranker: right 5/7, missing 2/3, 0.000 s
+BM25, reranker: right 5/7, missing 3/3, 0.046 s
+Hybrid, no reranker: right 7/7, missing 1/3, 0.047 s
+Hybrid, reranker: right 6/7, missing 3/3, 0.120 s
