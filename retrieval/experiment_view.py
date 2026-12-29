@@ -1,4 +1,4 @@
-def retrieval_experiment_view():
+def retrieval_experiment_view(guard=None):
     import gradio as gr
     from retrieval.api import retrieve
 
@@ -9,7 +9,9 @@ def retrieval_experiment_view():
     button = gr.Button("Retrieve")
     output = gr.JSON(label="Result")
 
-    def run(question, use_reranker, min_score):
+    def run(question, use_reranker, min_score, request: gr.Request = None):
+        if guard:  # hiding the tab does not stop a student from calling this
+            guard(request)
         if not question.strip():
             return {"error": "Type a question first."}
         try:
