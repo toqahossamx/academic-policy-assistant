@@ -555,7 +555,7 @@ def build(config=None):
                 with gr.Tab("Indexing"):
                     indexing_experiment_view(admin_username)
                 with gr.Tab("Retrieval"):
-                    retrieval_experiment_view()
+                    retrieval_experiment_view(require_admin_for_app)
                 with gr.Tab("Generation"):
                     generation_experiment_view(require_admin_for_app)
 

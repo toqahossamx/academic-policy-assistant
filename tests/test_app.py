@@ -1,3 +1,4 @@
+import inspect
 import json
 import tempfile
 import unittest
@@ -99,6 +100,24 @@ class TestAppHelpers(unittest.TestCase):
         with patch("app.library", return_value=library), gr.Blocks():
             load, _, _ = app.admin_view("admin")
         self.assertEqual(load(None, request("admin"))[0], "## Policies (1)")
+
+    def test_every_staff_tool_checks_for_the_admin(self):
+        """Hidden tabs are not protection: any signed-in user can call the server."""
+        public = {"submit", "submit_example", "retry_failed", "clear_chat"}
+        public |= {"reset", "role_update"}  # these check the account themselves
+        built = app.build(example_config())
+        for block_fn in built.fns.values():
+            name = getattr(block_fn.fn, "__name__", None)
+            if block_fn.fn is None or name in public:
+                continue
+            with self.subTest(tool=name):
+                parameters = inspect.signature(block_fn.fn).parameters
+                self.assertIn("request", parameters)
+                blanks = [""] * (len(parameters) - 1)
+                with self.assertRaisesRegex(gr.Error, "Admin access required"):
+                    result = block_fn.fn(*blanks, request=request("student"))
+                    if inspect.isgenerator(result):
+                        next(result)
 
     def test_build_returns_blocks(self):
         with patch("chatbot.chat_view.get_service", return_value=MagicMock()):
