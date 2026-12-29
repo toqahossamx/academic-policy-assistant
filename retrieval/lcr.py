@@ -44,7 +44,13 @@ def lcr_rerank(query, passages, generate, text_of=str,
                t_query=1.0, t_upper=0.9, t_lower=0.2, k=10):
     """passages must already be in your reranker's order, best first."""
     passages = list(passages)
-    if len(passages) < 2 or confidence(query, generate, k=k) >= t_query:
+
+    if len(passages) < 2:
+        return passages
+
+    query_confidence = confidence(query, generate, k=k)
+
+    if query_confidence >= t_query:
         return passages
 
     def bin_of(passage):

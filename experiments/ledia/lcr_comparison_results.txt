@@ -1,0 +1,19 @@
+
+Baseline
+Right policy found: 3/3
+Correctly said missing: 0/0
+Median time: 0.037 seconds
+Mistakes:
+  none
+
+Baseline + LCR
+Right policy found: 3/3
+Correctly said missing: 0/0
+Median time: 45.983 seconds
+Mistakes:
+  none
+
+LCR configuration:
+k = 2
+CrossEncoder cutoff = -20.0
+Total LLM generation calls = 33
