@@ -1,5 +1,6 @@
 """Chatbot orchestration, bounded session memory and public API."""
 
+import json
 import threading
 import time
 from dataclasses import dataclass
@@ -33,6 +34,7 @@ from .validation import (
     parse_output,
     prepare_passages,
     source_records,
+    split_sentences,
     validate_model_output,
     validate_retrieval_result,
 )
@@ -345,11 +347,25 @@ class ChatbotService:
         result, errors = validate_model_output(content, passages)
         if not errors:
             errors = [
-                f"This sentence states a rule but has no [P#] marker: {sentence[:80]}"
+                f"End this sentence with the [P#] marker of the policy that supports it, "
+                f"or remove it: {sentence[:80]}"
                 for sentence in result["uncited"]
                 if self._states_rule(model, sentence)
             ]
         return (None if errors else result), errors
+
+    def _keep_good_sentences(self, model, raw, passages):
+        """Drop the sentences that fail on their own, so one does not spoil the rest."""
+
+        def check(answer):
+            return self._validate(
+                model, json.dumps({**raw, "answer": answer}), passages
+            )
+
+        if not raw or not isinstance(raw.get("answer"), str):
+            return None, ["There is no answer to keep."]
+        sentences = split_sentences(raw["answer"])
+        return check(" ".join(s for s in sentences if not check(s)[1]))
 
     @staticmethod
     def _emit(progress, stage):
@@ -377,8 +393,9 @@ class ChatbotService:
     def _generate(self, model, passages, ask, progress):
         """Return (checked result, failure reason, passages used).
 
-        `ask(passages)` builds the prompt. A failed check gets one repair, and passages
-        that try to give the model instructions are dropped for one more attempt.
+        `ask(passages)` builds the prompt. A failed check gets one repair, then sentences
+        that still fail are dropped. Passages that try to give the model instructions
+        are dropped for one more attempt.
         """
 
         def attempt(messages, passages):
@@ -400,6 +417,8 @@ class ChatbotService:
         if errors and not suspicious:
             messages = build_repair_messages(messages, content, errors)
             content, raw, suspicious, result, errors = attempt(messages, passages)
+            if errors and not suspicious:
+                result, errors = self._keep_good_sentences(model, raw, passages)
         if not suspicious:
             return result, "validation_failed" if errors else None, passages
 

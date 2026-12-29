@@ -218,10 +218,12 @@ def label_to_id(passages):
     return {f"P{i}": passage["passage_id"] for i, passage in enumerate(passages, 1)}
 
 
-def _sentences(answer):
+def split_sentences(answer):
     text = _MARKER_AFTER_STOP_RE.sub(r"\2\1", answer.strip())
-    text = _ABBREVIATION_RE.sub(r"\1", text)
-    return re.split(r"(?<=[.!?])\s+|\n+", text)
+    # Hide the dots in "e.g." and similar while splitting.
+    text = _ABBREVIATION_RE.sub(lambda m: m[0].replace(".", "\0"), text)
+    parts = re.split(r"(?<=[.!?])\s+|\n+", text)
+    return [part.replace("\0", ".") for part in parts]
 
 
 def _numbers(text):
@@ -260,7 +262,7 @@ def _check_sentences(answer, passages, citations):
             )
     if not all_markers:
         errors.append("The answer has no [P#] citation marker.")
-    for sentence in _sentences(answer):
+    for sentence in split_sentences(answer):
         plain = _MARKER_RE.sub("", sentence)
         if not _MATERIAL_RE.search(plain):
             continue
@@ -283,7 +285,8 @@ def _check_sentences(answer, passages, citations):
         unsupported = sorted(_numbers(plain) - _numbers(evidence))
         if unsupported:
             errors.append(
-                f"Numbers not found in the cited quotes ({', '.join(unsupported)}): "
+                f"Remove these numbers, which are not in the cited quotes "
+                f"({', '.join(unsupported)}): "
                 f"{sentence[:80]}"
             )
     return errors, uncited

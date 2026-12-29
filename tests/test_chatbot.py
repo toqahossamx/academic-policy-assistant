@@ -1609,6 +1609,30 @@ class TestService(unittest.TestCase):
         self.assertNotIn("Late reports", detail["answer"])
         self.assertIn("Late reports", client.calls[1]["messages"][3]["content"])
 
+    def test_only_the_bad_sentence_is_dropped_after_a_failed_repair(self):
+        found = {"status": "found", "passages": [self.p1]}
+        good = "Send a doctor's note, e.g. by email, within 3 days of the exam [P1]."
+        for bad in ("Yes, you must.", "That is 9 days [P1].", "Week 6 is late."):
+            with self.subTest(bad=bad):
+                reply = chat_response(sample_output(answer=f"{bad} {good}"))
+                client = FakeClient(reply, reply)
+                client.rules = ("you must",)
+                service = self.make_service(client, retrieval_sequence(found))
+                detail = service.respond("Q?", "s1")
+                self.assertEqual(detail["status"], "answer")
+                self.assertEqual(detail["answer"], good)
+                self.assertEqual(len(client.calls), 2)
+
+    def test_wrong_number_from_the_student_is_never_confirmed(self):
+        found = {"status": "found", "passages": [self.p1]}
+        agrees = chat_response(sample_output(answer="Yes, you have 5 days [P1]."))
+        client = FakeClient(agrees, agrees)
+        service = self.make_service(client, retrieval_sequence(found))
+        detail = service.respond("I have 5 days to report it, right?", "s1")
+        self.assertEqual(detail["reason"], "validation_failed")
+        self.assertNotIn("5 days", detail["answer"])
+        self.assertIn("(5)", client.calls[1]["messages"][3]["content"])
+
     def test_refusals_are_worded_by_the_model_but_checked(self):
         client = FakeClient()
         client.chat_reply = (
