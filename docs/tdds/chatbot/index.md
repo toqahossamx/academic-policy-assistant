@@ -9,7 +9,7 @@
 - `docs/chatbot-docs/chatbot-spec.md` — agreed Mazen Belal design (API, statuses, prompts, memory, auth, evaluation)
 - `docs/chatbot-docs/Policy_Assistant_Team_Handbook.pdf` — pp. 14–17 handoff and Member 3 requirements
 - `docs/chatbot-docs/decisions.md` — why each decision was made, with sources and results
-- `README.md` — current repo handoff (`knowledge.api.candidates`, placeholder retrieval/chatbot modules)
+- `README.md` — setup and how the three parts connect
 
 This repo has no `docs/adls/` or `docs/workflows/documentation/tdd.md`; decisions are recorded in `decisions.md`, the spec and each part's **Decision sources**. Any change to a shared contract (public API, retrieval result shape, login/roles) must update both the spec and the affected part before code.
 

@@ -9,7 +9,7 @@
 ## 1. Context and Constraints
 
 - Member 1 owns `knowledge/` and provides `knowledge.api.library()`, `candidates(query, limit)`, and `app.admin_view()`. Existing staff tabs are `Policies`, `Test search`, and `Experiments`.
-- Member 2 owns `retrieval/` and must provide `retrieve(query, budget) -> {"status": "found" | "missing" | "conflict", "passages": [...]}`. Every passage must contain `policy_id`, `version` (integer), `passage_id`, `title`, `category`, `text`. This does not exist yet (`retrieval/experiment_view.py` is a placeholder).
+- Ledia (Member 2) owns `retrieval/` and provides `retrieval.api.retrieve(query, budget) -> {"status": "found" | "missing" | "conflict", "passages": [...]}`. Every passage must contain `policy_id`, `version` (integer), `passage_id`, `title`, `category`, `text`.
 - Mazen Belal owns `chatbot/` and `app.py`, and must implement `answer(question, session_id)` and `clear_session(session_id)`.
 - Stack: Python 3.12, Gradio 5.50, existing `knowledge/` index with Chroma/Qdrant and Sentence Transformers. Models run in Ollama.
 - Target machine: RTX 5070 Ti Laptop GPU (12 GB VRAM, 30 GB RAM); app must remain usable with smaller GPUs/CPU via model selection.
@@ -275,8 +275,8 @@ Sort the message (small model call) ── fails ──► treat as a policy que
 - Adapter accepts `retrieve(query, budget)` result and normalizes to internal `{status, passages}`.
 - Validate status in `{found, missing, conflict}` and all required passage fields; malformed response raises service error.
 - Configurable `retrieval_mode`:
-  - `live` (production): calls Member 2's `retrieval.retrieve`; missing function = service error.
-  - `sample` (development before Member 2 lands): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without relevance or conflict checks; the default in the example config, never used for final metrics/demo claims.
+  - `live` (default): calls Ledia's `retrieval.api.retrieve`. Any failure there is a service error with a Retry button.
+  - `sample` (backup): searches the saved policies directly through Member 1's `knowledge.api.candidates`, without the ranking model, relevance or conflict checks.
 - Evidence budget passed to `retrieve`: **6,000 characters**, configurable. Ratio basis: existing `Structure` chunks median 128 chars, mean 306, max 754; 6,000 chars ≈1,500 tokens, covers 5 worst-case or ~19 median chunks within 8K context.
 
 ---
@@ -394,7 +394,7 @@ Report separately for answerable vs unanswerable/conflict subsets:
 
 - `answer(question, session_id)` and `clear_session(session_id)` work with exact contract; `set_model` preserves signature.
 - Student login sees only chat; admin login sees chat preview + admin/experiment tabs; admin callbacks reject non-admin requests.
-- With sample mode before Member 2: chat works end-to-end with clearly labeled sample evidence.
+- Sample mode still works as a backup when the ranking model is not available.
 - With live retrieval after Day 5: save policy with 3-day exam absence rule → ask question → answer cites title/ID/version v1; edit rule to 5 days → ask follow-up → fresh retrieval uses v2; delete rule → ask again → fixed missing reply even with old answer visible in chat.
 - Missing, conflict, service failure/retry, clear chat, two-session isolation, injection attempt in policy text, and invalid model/config cases all behave as specified.
 - Generation experiment presets run, show summary + CSV download, and results are reproducible from saved fixtures/scripts.

@@ -5,7 +5,7 @@ A local assistant that answers students' questions about university policies. Ev
 | Part | Owner | Folder |
 |---|---|---|
 | Policies, versions and search index | Toqa Hossam (Member 1) | `knowledge/` |
-| Choosing the evidence for each question | Member 2 | `retrieval/` |
+| Choosing the evidence for each question | Ledia (Member 2) | `retrieval/` |
 | Student chat, login and the shared app | Mazen Belal (Member 3) | `chatbot/`, `app.py` |
 
 ## Check your computer first
@@ -120,7 +120,7 @@ Next time, you only need steps 6 and 7. Keep the terminal open while you use the
 
 ## Use it
 
-The library starts empty, so add a policy as admin before asking anything. The first search is slower, because it downloads a small search model.
+The library starts empty, so add a policy as admin before asking anything. The first search is slower, because it downloads two small search models (about 180 MB).
 
 - **Student account:** the chat only.
 - **Admin account:** the chat, plus Policies, Test search and Experiments.
@@ -154,7 +154,8 @@ This restarts the app each time you save a Python file. Each restart clears the 
 ### How the parts connect
 
 - `knowledge.api.candidates(query, limit)` returns a ranked list of passages with `policy_id`, `version` (integer), `passage_id`, `title`, `category` and `text`. An empty list means nothing passed the provisional 0.30 cutoff. An exception means the search failed.
-- `retrieval.retrieve(query, budget)` is still to be written by Member 2. It returns `{"status": "found" | "missing" | "conflict", "passages": [...]}`, and must be importable with `from retrieval import retrieve`. `budget` is the most characters of policy text to return. Then change `"mode"` in `chatbot/config.json` from `"sample"`, the temporary search, to `"live"`.
+- `retrieval.api.retrieve(query, budget)` searches with `candidates`, drops unrelated passages with a ranking model, and looks for conflicts. It returns `{"status": "found" | "missing" | "conflict", "passages": [...]}`. `budget` is the most characters of policy text to return, but a conflict always includes both policies.
+- In `chatbot/config.json`, `"mode": "live"` uses `retrieve`. `"sample"` is a backup that uses `candidates` directly, without the ranking model.
 - `chatbot.service.answer(question, session_id)` returns `{"answer", "citations"}`, and `clear_session(session_id)` forgets that chat.
 - `app.admin_view()` returns the load callback, input and outputs used in `build()`. Every staff callback checks for the admin account.
 
@@ -180,7 +181,7 @@ Results go to `experiments/chatbot/results/` and appear under Experiments > Gene
 
 - It can still refuse a question it should answer, or miss a rule. Students should confirm important decisions with the policy office.
 - It was tested on 20 made-up questions and 5 short conversations. See `docs/chatbot-docs/decisions.md` for the results and the reasons behind the design.
-- The temporary search does not check for conflicts between policies. The model may notice one, but this is not guaranteed.
+- Conflicts are found by comparing wording and numbers, so some can be missed.
 
 ## Search evidence and limits
 
