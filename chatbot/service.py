@@ -3,7 +3,7 @@
 import json
 import threading
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from itertools import zip_longest
 
 from .config import find_model, load_config, resolve_model
@@ -68,6 +68,15 @@ class Turn:
     reply: str = ""
 
 
+@dataclass
+class Session:
+    """One conversation."""
+
+    last_used: float
+    turns: list[Turn] = field(default_factory=list)
+    model: str | None = None
+
+
 class SessionStore:
     """Lock-protected bounded in-memory session memory."""
 
@@ -89,62 +98,62 @@ class SessionStore:
     def _prune_expired_locked(self, now):
         expired = [
             session_id
-            for session_id, entry in self._sessions.items()
-            if now - entry["last_used"] >= self.ttl_seconds
+            for session_id, session in self._sessions.items()
+            if now - session.last_used >= self.ttl_seconds
         ]
         for session_id in expired:
             del self._sessions[session_id]
 
     def _get_or_create_locked(self, session_id, now):
         self._prune_expired_locked(now)
-        entry = self._sessions.get(session_id)
-        if entry is None:
+        session = self._sessions.get(session_id)
+        if session is None:
             if len(self._sessions) >= self.max_sessions:
                 oldest = min(
                     self._sessions,
-                    key=lambda key: self._sessions[key]["last_used"],
+                    key=lambda key: self._sessions[key].last_used,
                 )
                 del self._sessions[oldest]
-            entry = {"turns": [], "model": None, "last_used": now}
-            self._sessions[session_id] = entry
+            session = Session(last_used=now)
+            self._sessions[session_id] = session
         else:
-            entry["last_used"] = now
-        return entry
+            session.last_used = now
+        return session
 
     def _get_locked(self, session_id, now):
         self._prune_expired_locked(now)
-        entry = self._sessions.get(session_id)
-        if entry is not None:
-            entry["last_used"] = now
-        return entry
+        session = self._sessions.get(session_id)
+        if session is not None:
+            session.last_used = now
+        return session
 
     def model(self, session_id):
         now = self._clock()
         with self._lock:
-            entry = self._get_locked(session_id, now)
-            return None if entry is None else entry["model"]
+            session = self._get_locked(session_id, now)
+            return None if session is None else session.model
 
     def set_model(self, session_id, model):
         now = self._clock()
         with self._lock:
-            entry = self._get_or_create_locked(session_id, now)
-            entry["model"] = model
+            session = self._get_or_create_locked(session_id, now)
+            session.model = model
 
     def append(self, session_id, turn):
         now = self._clock()
         with self._lock:
-            entry = self._get_or_create_locked(session_id, now)
-            entry["turns"].append(turn)
-            if len(entry["turns"]) > self.max_turns:
-                entry["turns"] = entry["turns"][-self.max_turns :]
+            session = self._get_or_create_locked(session_id, now)
+            session.turns.append(turn)
+            if len(session.turns) > self.max_turns:
+                session.turns = session.turns[-self.max_turns :]
 
     def turns(self, session_id):
         now = self._clock()
         with self._lock:
-            entry = self._get_locked(session_id, now)
-            if entry is None:
+            session = self._get_locked(session_id, now)
+            if session is None:
                 return []
-            return list(entry["turns"])
+            return list(session.turns)
 
     def clear(self, session_id):
         with self._lock:
@@ -490,7 +499,9 @@ class ChatbotService:
         # 2. Find the policies.
         self._emit(progress, "Searching current policies")
         # A follow-up such as "how many days?" is too vague to search as typed.
-        found = self._search([query] if turns else [query, question])
+        # Small talk such as "hi" does not make the next question a follow-up.
+        follow_up = any(turn.status != "chat" for turn in turns)
+        found = self._search([query] if follow_up else [query, question])
         if found["status"] == "conflict":
             return disagree(prepare_passages(found["passages"]))
         passages = prepare_passages(found["passages"], budget=self.budget)

@@ -1582,6 +1582,10 @@ class TestService(unittest.TestCase):
         context = client.calls[0]["messages"][1]["content"]
         self.assertIn("hey there", context)
         self.assertIn("Hey! What's on your mind?", context)
+        # Small talk before a first policy question does not make it a follow-up.
+        self.assertEqual(
+            [query for query, _ in retrieve.calls], ["missed exam", "i missed my exam"]
+        )
 
         client.chat_reply = "Bikes are fine indoors."
         self.assertEqual(service.respond("hi", "s2")["answer"], client.chat_reply)
@@ -1899,8 +1903,11 @@ class TestEvaluation(unittest.TestCase):
             (answer, self.reply(cited=[("Other", 1)]), "wrong"),
             (answer, self.reply("insufficient", cited=[]), "false_refusal"),
             (answer, self.reply("clarify", cited=[]), "asked_back"),
+            (answer, self.reply("chat", "Which one?", []), "asked_back"),
+            (conflict, self.reply("insufficient", cited=[]), "false_refusal"),
             (refuse, self.reply("insufficient", "Not found.", []), "correct"),
             (refuse, self.reply(), "missed_refusal"),
+            (refuse, self.reply("chat", "Which one?", []), "asked_back"),
             (refuse, self.reply(answer="It was 10 days [P1]."), "wrong"),
             (conflict, self.reply("conflict", cited=both), "correct"),
             (conflict, self.reply("conflict"), "wrong"),
@@ -1965,7 +1972,7 @@ class TestEvaluation(unittest.TestCase):
 
     def test_evaluation_uses_the_same_search_as_the_app(self):
         library = MagicMock()
-        setup = ("qwen3.5:2b", "few_shot", "on")
+        setup = ("qwen3.5:2b", "few_shot", "on", "")
         config = load_config(EXAMPLE_CONFIG_PATH)
         service = run_eval.build_service(config, None, library, setup, 42)
         with patch.object(run_eval, "find_evidence") as find:
@@ -1973,13 +1980,43 @@ class TestEvaluation(unittest.TestCase):
             service._retrieve("missed exam")
         find.assert_called_once_with("missed exam", 6000, search=library.search)
 
+    def test_each_part_can_be_switched_off(self):
+        config = load_config(EXAMPLE_CONFIG_PATH)
+        self.assertEqual(
+            [setup[3] for setup in run_eval.setups("parts", config)],
+            list(run_eval.PARTS),
+        )
+        passage = sample_passage()
+        found = {"status": "found", "passages": [passage]}
+        wrong = chat_response(sample_output(answer="You have 9 days [P1]."))
+
+        def ask(without):
+            client = FakeClient(wrong, wrong)
+            client.first_turn_query = "medical absence"
+            setup = ("qwen3.5:2b", "few_shot", "on", without)
+            with patch.object(run_eval, "find_evidence", return_value=found) as find:
+                service = run_eval.build_service(config, client, MagicMock(), setup, 42)
+                detail = service.respond("i was sick", "s1")
+            searches = [call.args[0] for call in find.call_args_list]
+            return detail, searches, find.call_args.kwargs
+
+        detail, searches, options = ask("")
+        self.assertEqual(detail["reason"], "validation_failed")
+        self.assertEqual(searches, ["medical absence", "i was sick"])
+        self.assertNotIn("min_score", options)
+        self.assertEqual(ask("formal version")[1], ["i was sick"])
+        self.assertIsNone(ask("reranker")[2]["min_score"])
+        detail = ask("answer checks")[0]
+        self.assertEqual(detail["answer"], "You have 9 days [P1].")
+        self.assertEqual(detail["citations"], [passage["passage_id"]])
+
     def test_cases_are_complete(self):
         data = json.loads((run_eval.HERE / "cases.json").read_text(encoding="utf-8"))
         titles = {policy["title"] for policy in data["policies"]}
         steps = data["questions"] + [
             step for c in data["conversations"] for step in c["steps"] if "ask" in step
         ]
-        self.assertEqual((len(data["questions"]), len(data["conversations"])), (20, 5))
+        self.assertEqual((len(data["questions"]), len(data["conversations"])), (40, 5))
         for step in steps:
             with self.subTest(ask=step["ask"]):
                 run_eval.score(step, self.reply(), {})
@@ -1988,7 +2025,14 @@ class TestEvaluation(unittest.TestCase):
 
     def test_summary_and_results_view(self):
         row = dict.fromkeys(run_eval.FIELDS, "")
-        row.update(model="m", tokens_in=10, tokens_out=2, seed=42, model_gb=1.5)
+        row.update(
+            preset="models",
+            model="m",
+            tokens_in=10,
+            tokens_out=2,
+            seed=42,
+            model_gb=1.5,
+        )
         rows = [
             {**row, "expect": "answer", "outcome": "correct", "seconds": 1},
             {**row, "expect": "answer", "outcome": "false_refusal", "seconds": 3},
@@ -2005,14 +2049,26 @@ class TestEvaluation(unittest.TestCase):
             self.assertEqual(summary["answers"], "1/2")
             self.assertEqual(summary["refusals"], "1/1")
             self.assertEqual(summary["chat"], "")
-            self.assertEqual(summary["false_refusals"], 1)
+            self.assertEqual((summary["correct"], summary["refused"]), (2, 1))
+            self.assertEqual((summary["wrong"], summary["questions"]), (0, 3))
             self.assertEqual((summary["median_s"], summary["slowest_s"]), (3.0, 8.0))
             self.assertEqual(summary["runs"], 2)
             # Rebuilding must not count summary.csv as results.
             self.assertEqual(run_eval.write_summary(folder), [summary])
-            _, table, files = load_results(folder)
-            self.assertEqual(len(table), 1)
+            text, files = load_results(folder)
+            self.assertIn("| m | 67% (2/3) | 33% (1/3) | 0% (0/3) | 3.0 s |", text)
             self.assertEqual(len(files), 2)
+            # The other experiments are compared with the whole chatbot.
+            part = {**rows[0], "preset": "parts", "without": "reranker"}
+            with (folder / "parts.csv").open("w", newline="") as file:
+                writer = csv.DictWriter(file, run_eval.FIELDS)
+                writer.writeheader()
+                writer.writerow(part)
+            run_eval.write_summary(folder)
+            text = load_results(folder)[0].split("Does each part help?")[1]
+            self.assertIn("| Whole chatbot | 67%", text)
+            self.assertIn("| Without the reranker | 100%", text)
+            self.assertIn("Most correct: Without the reranker.", text)
 
     def test_results_view_is_guarded(self):
         guard = MagicMock(side_effect=PermissionError)
@@ -2026,9 +2082,7 @@ class TestEvaluation(unittest.TestCase):
         client.tags.return_value = {"models": []}
         write = MagicMock()
         with patch("knowledge.api.Library"):
-            run_eval.run(
-                "models", 1, "", client, load_config(EXAMPLE_CONFIG_PATH), write
-            )
+            run_eval.run("models", 1, client, load_config(EXAMPLE_CONFIG_PATH), write)
         write.assert_not_called()
 
 
