@@ -1582,6 +1582,10 @@ class TestService(unittest.TestCase):
         context = client.calls[0]["messages"][1]["content"]
         self.assertIn("hey there", context)
         self.assertIn("Hey! What's on your mind?", context)
+        # Small talk before a first policy question does not make it a follow-up.
+        self.assertEqual(
+            [query for query, _ in retrieve.calls], ["missed exam", "i missed my exam"]
+        )
 
         client.chat_reply = "Bikes are fine indoors."
         self.assertEqual(service.respond("hi", "s2")["answer"], client.chat_reply)

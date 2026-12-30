@@ -499,7 +499,9 @@ class ChatbotService:
         # 2. Find the policies.
         self._emit(progress, "Searching current policies")
         # A follow-up such as "how many days?" is too vague to search as typed.
-        found = self._search([query] if turns else [query, question])
+        # Small talk such as "hi" does not make the next question a follow-up.
+        follow_up = any(turn.status != "chat" for turn in turns)
+        found = self._search([query] if follow_up else [query, question])
         if found["status"] == "conflict":
             return disagree(prepare_passages(found["passages"]))
         passages = prepare_passages(found["passages"], budget=self.budget)
