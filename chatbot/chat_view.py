@@ -33,24 +33,27 @@ def model_options(config):
 
 
 def key_status(config):
-    if config["opencode_api_key"].strip():
-        return "**A key is saved.** The cloud model is in the Model list of the chat."
-    return "**No key is saved.** The cloud model cannot answer without one."
+    """Show enough of the key to recognise it, but not enough to use it."""
+    key = config["opencode_api_key"].strip()
+    if not key:
+        return "**Active key:** none. The cloud model cannot answer without one."
+    ending = key[-4:] if len(key) >= 12 else ""
+    return f"**Active key:** `••••••••{ending}`"
 
 
 def settings_view(config, require_admin, model):
-    """Let an admin add or remove the OpenCode key. The key is never sent back."""
+    """Let an admin add or remove the OpenCode key. The full key is never sent back."""
     with gr.Column(elem_classes="card"):
         gr.Markdown(
             "## Cloud model\nWith an OpenCode Go API key, the chat can use DeepSeek "
             "instead of a model on this computer. Student questions and the matching "
             "policy text are then sent to OpenCode."
         )
-        status = gr.Markdown(key_status(config))
+        status = gr.Markdown()
         key = gr.Textbox(
-            label="OpenCode API key",
+            label="New OpenCode API key",
             type="password",
-            placeholder="Paste a new key",
+            placeholder="Paste a key to add or replace it",
             max_length=500,
         )
         with gr.Row():

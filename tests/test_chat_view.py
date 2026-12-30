@@ -7,6 +7,7 @@ from chatbot.chat_view import (
     _event_stream,
     chat_view,
     friendly_error,
+    key_status,
     model_options,
     render_reply,
 )
@@ -29,6 +30,14 @@ class TestChatViewHelpers(unittest.TestCase):
         # The default is always listed, so the app can open before a key is added.
         self.config.update(opencode_api_key="", default_model="deepseek-v4.1-flash")
         self.assertEqual(model_options(self.config)[4][1], "deepseek-v4.1-flash")
+
+    def test_key_status_shows_only_the_ending(self):
+        self.assertIn("none", key_status(self.config))
+        for key, ending in (("sk-abcdefgh1234", "1234"), ("short", "")):
+            self.config["opencode_api_key"] = key
+            self.assertEqual(
+                key_status(self.config), f"**Active key:** `••••••••{ending}`"
+            )
 
     def test_render_reply_out_of_order_sources_and_partial(self):
         detail = {

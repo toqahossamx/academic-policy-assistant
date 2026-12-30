@@ -148,6 +148,9 @@ class TestAppHelpers(unittest.TestCase):
                 self.assertEqual(load_config(path)["opencode_api_key"], "secret-key")
                 self.assertEqual(service.cloud_client.api_key, "secret-key")
                 self.assertNotIn("secret-key", str(shown))
+                self.assertIn("••••", shown[1])
+                self.assertEqual(tools["role_update"](admin)[-1], shown[1])
+                self.assertEqual(tools["role_update"](request("student"))[-1], "")
                 # A page opened later offers the cloud model too.
                 self.assertIn(
                     "deepseek-v4.1-flash", str(tools["role_update"](request("student")))

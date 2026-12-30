@@ -569,7 +569,7 @@ def build(config=None):
                 gr.update(value=profile_badge(config, request)),
                 # An admin may have changed the key since the app started.
                 gr.update(choices=model_options(config)),
-                key_status(config),
+                key_status(config) if flags[1] else "",
             )
 
         app.load(
