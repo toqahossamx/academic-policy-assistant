@@ -32,6 +32,20 @@ class OllamaUnavailable(ServiceUnavailable):
     code = "ollama_unavailable"
 
 
+class CloudUnavailable(ServiceUnavailable):
+    """The message is safe to show; `detail` is only for the log."""
+
+    code = "cloud_unavailable"
+
+    def __init__(self, message, *, detail=""):
+        super().__init__(message)
+        self.detail = detail
+
+
+class CloudRefused(CloudUnavailable):
+    """The key or subscription is the problem, so the next call would fail as well."""
+
+
 class RetrievalUnavailable(ServiceUnavailable):
     code = "retrieval_unavailable"
 

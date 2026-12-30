@@ -23,4 +23,4 @@ This repo has no `docs/adls/` or `docs/workflows/documentation/tdd.md`; decision
 | Phase 4 — Staged model/prompt/memory experiments | not drafted yet | planned |
 | Phase 5 — Documentation, demo and handoff | not drafted yet | planned |
 
-Not planned: cloud models. They would send student questions to another company.
+Added later: one optional cloud model, off until an admin adds a key. See `docs/chatbot-docs/decisions.md`.

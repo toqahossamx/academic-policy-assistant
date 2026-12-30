@@ -6,7 +6,7 @@ from html import escape
 os.environ.setdefault("ANONYMIZED_TELEMETRY", "False")
 os.environ.setdefault("GRADIO_ANALYTICS_ENABLED", "False")
 import gradio as gr
-from chatbot.chat_view import chat_view
+from chatbot.chat_view import chat_view, key_status, model_options, settings_view
 from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, validate_setup
 from chatbot.errors import ConfigError
 from chatbot.experiment_view import generation_experiment_view
@@ -26,6 +26,7 @@ Policy Desk is not set up yet: {problem}
      "auth" > "student" > "password"
      "auth" > "admin"   > "password"
 3. Further down, set "default_model" to the model you downloaded with Ollama.
+   To use a cloud model instead, see "Use a cloud model" in the README.
 
 Then start the app again. The README has the full steps."""
 
@@ -75,7 +76,7 @@ def role_flags(config, request):
     admin_user = config["auth"]["admin"]["username"]
     is_student = username == student_user
     is_admin = username == admin_user
-    return (is_student or is_admin, is_admin, is_admin, is_admin)
+    return (is_student or is_admin, is_admin, is_admin, is_admin, is_admin)
 
 
 def profile_badge(config, request):
@@ -544,7 +545,7 @@ def build(config=None):
             queue=False,
         )
         with gr.Tab("Ask a policy", visible=True) as chat_tab:
-            chat_view(config)
+            chat = chat_view(config)
         with gr.Tab("Policies", visible=False) as policies_tab:
             init, term, outputs = admin_view(admin_username)
             app.load(init, term, outputs)
@@ -558,18 +559,32 @@ def build(config=None):
                     retrieval_experiment_view(require_admin_for_app)
                 with gr.Tab("Generation"):
                     generation_experiment_view(require_admin_for_app)
+        with gr.Tab("Settings", visible=False) as settings_tab:
+            status = settings_view(config, require_admin_for_app, chat["model"])
 
         def role_update(request: gr.Request = None):
             flags = role_flags(config, request)
             return (
                 *tuple(gr.update(visible=flag) for flag in flags),
                 gr.update(value=profile_badge(config, request)),
+                # An admin may have changed the key since the app started.
+                gr.update(choices=model_options(config)),
+                key_status(config),
             )
 
         app.load(
             role_update,
             inputs=None,
-            outputs=[chat_tab, policies_tab, search_tab, experiments_tab, profile],
+            outputs=[
+                chat_tab,
+                policies_tab,
+                search_tab,
+                experiments_tab,
+                settings_tab,
+                profile,
+                chat["model"],
+                status,
+            ],
         )
     return app
 

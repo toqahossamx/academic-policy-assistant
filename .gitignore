@@ -5,3 +5,4 @@ data/
 .gradio/
 *.pyc
 chatbot/config.json
+chatbot/config.json.*

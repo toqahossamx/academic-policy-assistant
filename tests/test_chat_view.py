@@ -11,7 +11,7 @@ from chatbot.chat_view import (
     render_reply,
 )
 from chatbot.config import EXAMPLE_CONFIG_PATH, load_config
-from chatbot.errors import ModelNotInstalled, ServiceUnavailable
+from chatbot.errors import CloudUnavailable, ModelNotInstalled, ServiceUnavailable
 
 
 class TestChatViewHelpers(unittest.TestCase):
@@ -23,6 +23,12 @@ class TestChatViewHelpers(unittest.TestCase):
         self.assertEqual(len(options), 4)
         self.assertEqual(options[0][1], "qwen3.5:9b-q4_K_M")
         self.assertIn("Qwen3.5 9B", options[0][0])
+        # Without a key, a cloud model could only fail.
+        self.config["opencode_api_key"] = "key"
+        self.assertEqual(model_options(self.config)[4][1], "deepseek-v4.1-flash")
+        # The default is always listed, so the app can open before a key is added.
+        self.config.update(opencode_api_key="", default_model="deepseek-v4.1-flash")
+        self.assertEqual(model_options(self.config)[4][1], "deepseek-v4.1-flash")
 
     def test_render_reply_out_of_order_sources_and_partial(self):
         detail = {
@@ -97,6 +103,8 @@ class TestChatViewHelpers(unittest.TestCase):
         service = friendly_error(ServiceUnavailable("internal detail"))
         self.assertNotIn("internal detail", service)
         self.assertIn("temporarily unavailable", service)
+        cloud = friendly_error(CloudUnavailable("Check the key.", detail="HTTP 401"))
+        self.assertEqual(cloud, "Check the key.")
         other = friendly_error(RuntimeError("boom"))
         self.assertNotIn("boom", other)
         self.assertIn("Something went wrong", other)

@@ -22,7 +22,7 @@ You will download one AI model. **One that is too big can make your computer ver
 | `qwen3.5:9b-q4_K_M` | Graphics card with 12 GB | 6.6 GB | Best results |
 | `gemma4:12b-it-qat` | Graphics card with 12 GB | 7.2 GB | As accurate as 9B, but slower |
 
-**Not sure? Choose `qwen3.5:2b`.** You can change it later.
+**Not sure? Choose `qwen3.5:2b`.** You can change it later. If your computer is too weak, or you do not want to download a model, [use a cloud model](#use-a-cloud-model) instead.
 
 ## Set up on Linux
 
@@ -59,7 +59,7 @@ You will download one AI model. **One that is too big can make your computer ver
 
    - Line 5: replace `REPLACE_ME_STUDENT_PASSWORD` with a password for students
    - Line 9: replace `REPLACE_ME_ADMIN_PASSWORD` with a password for you
-   - Line 30: replace `REPLACE_ME_MODEL` with the model you chose
+   - Line 35: replace `REPLACE_ME_MODEL` with the model you chose
 
 6. Start the app:
 
@@ -106,7 +106,7 @@ Next time, you only need steps 6 and 7. Keep the terminal open while you use the
 
    - Line 5: replace `REPLACE_ME_STUDENT_PASSWORD` with a password for students
    - Line 9: replace `REPLACE_ME_ADMIN_PASSWORD` with a password for you
-   - Line 30: replace `REPLACE_ME_MODEL` with the model you chose
+   - Line 35: replace `REPLACE_ME_MODEL` with the model you chose
 
 6. Start the app:
 
@@ -118,12 +118,25 @@ Next time, you only need steps 6 and 7. Keep the terminal open while you use the
 
 Next time, you only need steps 6 and 7. Keep the terminal open while you use the app, and press Ctrl + C to stop it.
 
+## Use a cloud model
+
+This uses DeepSeek V4.1 Flash through [OpenCode Go](https://opencode.ai/docs/go/), a paid subscription. You need no graphics card, Ollama or model download, so skip steps 1 and 4 of the setup.
+
+1. Create an API key in the OpenCode Console. Under Settings > Privacy, set Regions to **Global**, which DeepSeek needs.
+2. If you have no Ollama model, set `default_model` (line 35 of `chatbot/config.json`) to `"deepseek-v4.1-flash"`.
+3. Start the app and sign in as `admin`. Open **Settings**, paste your key and click **Save key**.
+4. In the chat, choose **DeepSeek V4.1 Flash (cloud)**. Other open pages show it after a refresh.
+
+- **Questions leave your computer.** Student messages and the matching policy text are sent to OpenCode. With an Ollama model, they stay on your computer.
+- **Keep your key private.** Anyone who has it can use up your subscription. The app saves it in `chatbot/config.json`, which Git ignores. Do not put it in any other file.
+- OpenCode Go is made for coding tools, so OpenCode may limit other uses.
+
 ## Use it
 
 The library starts empty, so add a policy as admin before asking anything. The first search is slower, because it downloads two small search models (about 180 MB).
 
 - **Student account:** the chat only.
-- **Admin account:** the chat, plus Policies, Test search and Experiments.
+- **Admin account:** the chat, plus Policies, Test search, Experiments and Settings.
 
 To change a password or the model, edit `chatbot/config.json` and start the app again. Git ignores that file, so your passwords stay on your computer.
 

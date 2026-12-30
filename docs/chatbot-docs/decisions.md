@@ -9,6 +9,7 @@ Sources were collected on 23 December 2026. Open the source before quoting its n
 | Decision | Why | What we gave up |
 |---|---|---|
 | **Run models locally with Ollama**, Qwen3.5 9B by default | Student questions stay on the laptop, and there are no usage limits. 9B fits a 12 GB card and scored best in our first test [1] [2] | Slower than cloud models, and it needs a good graphics card |
+| **Offer one cloud model through OpenCode Go**, only when a key is set | Teammates without a graphics card can run the app. Search, prompts and checks stay the same | Questions leave the computer, it needs a paid key, and it is not in our experiments |
 | **Check every answer in Python** instead of trusting the prompt | Models cite sources that don't support the claim [3], and answer when policies conflict [4] | Extra code, and sometimes a refusal when the answer was fine |
 | **Require an exact quote** for each cited policy, and match numbers to it | A wrong deadline is the worst mistake this app can make, and a computer can check for it | Rules without a number are harder to check |
 | **Judge sentences without a source by meaning** | Our first version allowed only certain phrases and rejected good answers | One more short model call. It cannot spot a false "the policy doesn't mention..." |

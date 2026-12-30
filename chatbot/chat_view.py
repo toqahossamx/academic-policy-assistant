@@ -8,7 +8,8 @@ import uuid
 
 import gradio as gr
 
-from .errors import ModelNotInstalled, ServiceUnavailable
+from .config import is_cloud, save_api_key
+from .errors import CloudUnavailable, ConfigError, ModelNotInstalled, ServiceUnavailable
 from .service import get_service
 
 LOGGER = logging.getLogger(__name__)
@@ -21,7 +22,73 @@ EXAMPLE_QUESTIONS = (
 
 
 def model_options(config):
-    return [(entry["label"], entry["tag"]) for entry in config["models"]]
+    """List cloud models only when there is a key, or when one is the default."""
+    return [
+        (entry["label"], entry["tag"])
+        for entry in config["models"]
+        if config["opencode_api_key"].strip()
+        or entry["tag"] == config["default_model"]
+        or not is_cloud(config, entry["tag"])
+    ]
+
+
+def key_status(config):
+    if config["opencode_api_key"].strip():
+        return "**A key is saved.** The cloud model is in the Model list of the chat."
+    return "**No key is saved.** The cloud model cannot answer without one."
+
+
+def settings_view(config, require_admin, model):
+    """Let an admin add or remove the OpenCode key. The key is never sent back."""
+    with gr.Column(elem_classes="card"):
+        gr.Markdown(
+            "## Cloud model\nWith an OpenCode Go API key, the chat can use DeepSeek "
+            "instead of a model on this computer. Student questions and the matching "
+            "policy text are then sent to OpenCode."
+        )
+        status = gr.Markdown(key_status(config))
+        key = gr.Textbox(
+            label="OpenCode API key",
+            type="password",
+            placeholder="Paste a new key",
+            max_length=500,
+        )
+        with gr.Row():
+            save = gr.Button("Save key", variant="primary")
+            remove = gr.Button("Remove key")
+
+    def store(value):
+        try:
+            save_api_key(value)
+        except ConfigError as exc:
+            raise gr.Error(str(exc)) from exc
+        # The running app uses it too, so no restart is needed.
+        config["opencode_api_key"] = value
+        get_service().cloud_client.api_key = value
+
+    def save_key(value, request: gr.Request = None):
+        require_admin(request)
+        value = (value or "").strip()
+        if not value:
+            raise gr.Error("Paste a key first.")
+        if not re.fullmatch(r"[!-~]+", value):
+            raise gr.Error("A key has no spaces or special letters. Copy it again.")
+        store(value)
+        return "", key_status(config), gr.update(choices=model_options(config))
+
+    def remove_key(request: gr.Request = None):
+        require_admin(request)
+        store("")
+        return (
+            "",
+            key_status(config),
+            gr.update(choices=model_options(config), value=config["default_model"]),
+        )
+
+    outputs = [key, status, model]
+    gr.on([save.click, key.submit], save_key, key, outputs)
+    remove.click(remove_key, None, outputs)
+    return status
 
 
 def _escape_md(text):
@@ -66,6 +133,8 @@ def render_reply(detail):
 def friendly_error(exc):
     if isinstance(exc, ModelNotInstalled):
         return str(exc) + " Then click Retry."
+    if isinstance(exc, CloudUnavailable):
+        return str(exc)
     if isinstance(exc, ServiceUnavailable):
         return (
             "Policy search or generation is temporarily unavailable. "
@@ -151,7 +220,8 @@ def chat_view(config, service=None):
 
     def log_error(exc):
         LOGGER.error(
-            "Chat request failed",
+            "Chat request failed. %s",
+            getattr(exc, "detail", ""),
             exc_info=(type(exc), exc, exc.__traceback__),
         )
 

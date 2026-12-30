@@ -6,8 +6,9 @@ import time
 from dataclasses import dataclass, field
 from itertools import zip_longest
 
-from .config import find_model, load_config, resolve_model
+from .config import find_model, is_cloud, load_config, resolve_model
 from .errors import (
+    CloudRefused,
     InputError,
     OllamaUnavailable,
     RetrievalUnavailable,
@@ -15,6 +16,7 @@ from .errors import (
     UnknownModelError,
 )
 from .ollama import OllamaClient
+from .opencode import OpenCodeClient
 from .prompts import (
     CHAT_SCHEMA,
     LABEL_SCHEMA,
@@ -169,6 +171,10 @@ class ChatbotService:
     def __init__(self, config, *, client=None, retrieve_fn=None, clock=None):
         self.config = config
         self.client = client or OllamaClient.from_config(config)
+        self.cloud_client = OpenCodeClient(
+            config["opencode_api_key"].strip(),
+            chat_timeout_s=config["ollama"]["chat_timeout_s"],
+        )
         self._retrieve_fn = retrieve_fn
         memory = config["memory"]
         self.sessions = SessionStore(
@@ -278,8 +284,10 @@ class ChatbotService:
         }
         if timeout is not None:
             kwargs["timeout"] = timeout
+        cloud = is_cloud(self.config, model)
+        client = self.cloud_client if cloud else self.client
         try:
-            response = self.client.chat(**kwargs)
+            response = client.chat(**kwargs)
         except ServiceUnavailable:
             raise
         except Exception as exc:
@@ -292,7 +300,7 @@ class ChatbotService:
         return response
 
     def _understand(self, model, question, prior_questions, last_reply):
-        """Return (is_policy, search query). A failure means: search as typed."""
+        """Return (is_policy, search query). Most failures mean: search as typed."""
         timeout = getattr(
             self.client,
             "rewrite_timeout_s",
@@ -314,6 +322,8 @@ class ChatbotService:
             if is_policy and not query:
                 raise ValueError("empty query")
             return is_policy, query if is_policy else ""
+        except CloudRefused:
+            raise  # otherwise the student reads "no policy found"
         except Exception:
             return True, question
 

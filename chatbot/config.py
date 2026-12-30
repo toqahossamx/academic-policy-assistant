@@ -3,6 +3,7 @@
 import copy
 import json
 import os
+import tempfile
 from pathlib import Path
 
 from .errors import ConfigError, UnknownModelError
@@ -57,12 +58,18 @@ def _validate_models(config):
             raise ConfigError(f"models[{i}].tag must be a non-empty string.")
         if not isinstance(label, str) or not label.strip():
             raise ConfigError(f"models[{i}].label must be a non-empty string.")
+        if entry.get("provider", "ollama") not in ("ollama", "opencode"):
+            raise ConfigError(f"models[{i}].provider must be 'ollama' or 'opencode'.")
         if tag in seen:
             raise ConfigError(f"Duplicate model tag: {tag}")
         seen.add(tag)
     # The placeholder is allowed here so the example file loads; validate_setup rejects it.
     if config.get("default_model") not in seen | {MODEL_PLACEHOLDER}:
         raise ConfigError(f"default_model must be one of: {', '.join(sorted(seen))}.")
+    if not isinstance(config.get("opencode_api_key"), str):
+        raise ConfigError(
+            "opencode_api_key must be a string. Leave it empty if unused."
+        )
 
 
 def _validate_auth(config):
@@ -174,9 +181,7 @@ def _resolve_path(path):
     return DEFAULT_CONFIG_PATH
 
 
-def load_config(path=None):
-    """Load JSON config, merge non-secret defaults, apply env overrides and validate."""
-    config_path = _resolve_path(path)
+def _read_file(config_path):
     try:
         # Some Windows editors start the file with an invisible marker (a BOM).
         raw = json.loads(config_path.read_text(encoding="utf-8-sig"))
@@ -188,6 +193,38 @@ def load_config(path=None):
         ) from exc
     if not isinstance(raw, dict):
         raise ConfigError("Config file must contain a JSON object.")
+    return raw
+
+
+def save_api_key(key, path=None):
+    """Change only the OpenCode key in the config file. An empty key removes it."""
+    config_path = _resolve_path(path).resolve()
+    raw = _read_file(config_path)
+    raw["opencode_api_key"] = key
+    temp = None
+    try:
+        # Replace the file in one step, so a crash cannot lose the passwords in it.
+        # The temporary file is private to this user, and Git ignores its name.
+        with tempfile.NamedTemporaryFile(
+            "w",
+            encoding="utf-8",
+            dir=config_path.parent,
+            prefix="config.json.",
+            delete=False,
+        ) as file:
+            temp = Path(file.name)
+            json.dump(raw, file, indent=2, ensure_ascii=False)
+            file.write("\n")
+        os.replace(temp, config_path)
+    except OSError as exc:
+        if temp is not None:
+            temp.unlink(missing_ok=True)
+        raise ConfigError(f"Could not save {config_path}: {exc}.") from exc
+
+
+def load_config(path=None):
+    """Load JSON config, merge non-secret defaults, apply env overrides and validate."""
+    raw = _read_file(_resolve_path(path))
 
     # The example file holds the defaults, but its placeholder logins must not be used.
     defaults = json.loads(EXAMPLE_CONFIG_PATH.read_text(encoding="utf-8"))
@@ -203,7 +240,14 @@ def load_config(path=None):
         # Ollama listens on 0.0.0.0, but Windows cannot connect to that address.
         config["ollama"]["host"] = host.replace("//0.0.0.0", "//127.0.0.1")
 
-    return validate_config(config)
+    validate_config(config)
+    # Older config files list only local models. A cloud model stays hidden without a key.
+    config["models"] += [
+        entry
+        for entry in defaults["models"]
+        if entry.get("provider") == "opencode" and not find_model(config, entry["tag"])
+    ]
+    return config
 
 
 def model_tags(config):
@@ -212,6 +256,11 @@ def model_tags(config):
 
 def find_model(config, tag):
     return next((entry for entry in config["models"] if entry["tag"] == tag), None)
+
+
+def is_cloud(config, tag):
+    model = find_model(config, tag)
+    return model is not None and model.get("provider") == "opencode"
 
 
 def resolve_model(config, tag=None):

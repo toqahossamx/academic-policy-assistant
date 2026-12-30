@@ -18,9 +18,12 @@ from chatbot.config import (
     load_config,
     model_tags,
     resolve_model,
+    save_api_key,
     validate_setup,
 )
 from chatbot.errors import (
+    CloudRefused,
+    CloudUnavailable,
     ConfigError,
     InputError,
     ModelNotInstalled,
@@ -31,6 +34,7 @@ from chatbot.errors import (
 )
 from chatbot.experiment_view import generation_experiment_view, load_results
 from chatbot.ollama import OllamaClient
+from chatbot.opencode import OpenCodeClient
 from chatbot.prompts import (
     CHAT_SCHEMA,
     LABEL_SCHEMA,
@@ -89,9 +93,11 @@ class TestConfig(unittest.TestCase):
                 "gemma4:12b-it-qat",
                 "qwen3.5:4b",
                 "qwen3.5:2b",
+                "deepseek-v4.1-flash",
             ],
         )
         self.assertEqual(cfg["default_model"], "REPLACE_ME_MODEL")
+        self.assertEqual(cfg["opencode_api_key"], "")
         self.assertEqual(cfg["retrieval"]["budget"], 6000)
         self.assertFalse(cfg["generation"]["think"])
         self.assertEqual(cfg["generation"]["num_ctx"], 8192)
@@ -177,6 +183,8 @@ class TestConfig(unittest.TestCase):
             "model you downloaded",
             problem(default_model=example_dict()["default_model"]),
         )
+        # The key can be added in Settings, so the app must open without it.
+        self.assertIsNone(problem(default_model="deepseek-v4.1-flash"))
         blank = {
             "student": {"username": "student", "password": " "},
             "admin": {"username": "admin", "password": "b"},
@@ -187,6 +195,37 @@ class TestConfig(unittest.TestCase):
             "admin": {"username": "same", "password": "b"},
         }
         self.assertIn("must be different", problem(auth=same))
+
+    def test_save_api_key_changes_nothing_else(self):
+        with tempfile.TemporaryDirectory() as folder:
+            data = example_dict()
+            data["auth"]["admin"]["password"] = "pässword"
+            path = write_config(Path(folder) / "config.json", data)
+            save_api_key("key", path)
+            self.assertEqual(
+                json.loads(path.read_text(encoding="utf-8")),
+                {**data, "opencode_api_key": "key"},
+            )
+            before = path.read_bytes()
+            with (
+                patch("chatbot.config.os.replace", side_effect=OSError("disk full")),
+                self.assertRaisesRegex(ConfigError, "disk full"),
+            ):
+                save_api_key("other", path)
+            self.assertEqual(path.read_bytes(), before)
+            self.assertEqual(list(Path(folder).iterdir()), [path])
+
+    def test_older_config_gets_the_cloud_model(self):
+        data = example_dict()
+        data["models"] = data["models"][:1]
+        del data["opencode_api_key"]
+        data["default_model"] = data["models"][0]["tag"]
+        with tempfile.TemporaryDirectory() as folder:
+            cfg = load_config(write_config(Path(folder) / "c.json", data))
+        self.assertEqual(
+            [model["tag"] for model in cfg["models"]],
+            ["qwen3.5:9b-q4_K_M", "deepseek-v4.1-flash"],
+        )
 
     def test_env_overrides(self):
         with tempfile.TemporaryDirectory() as folder:
@@ -386,6 +425,76 @@ class TestOllamaClient(unittest.TestCase):
             with self.assertRaises(OllamaUnavailable) as ctx:
                 self.client.tags()
         self.assertIn("weird failure", str(ctx.exception))
+
+
+class TestOpenCodeClient(unittest.TestCase):
+    def chat(self, answer):
+        """Return (request, result) for one chat call that gets this HTTP answer."""
+        with patch("urllib.request.urlopen", side_effect=answer) as urlopen:
+            result = OpenCodeClient("secret-key").chat(
+                "deepseek-v4.1-flash",
+                [{"role": "user", "content": "hi"}],
+                format_schema={"type": "object"},
+                options={"temperature": 0.1, "num_predict": 320, "num_ctx": 8192},
+                think=False,
+                keep_alive="10m",
+            )
+        return urlopen.call_args.args[0], result
+
+    def test_request_and_reply(self):
+        body = {
+            "choices": [{"message": {"content": '{"ok": true}'}}],
+            "usage": {"prompt_tokens": 30, "completion_tokens": 12},
+        }
+        request, result = self.chat([io.BytesIO(json.dumps(body).encode())])
+        payload = json.loads(request.data)
+        self.assertTrue(request.full_url.startswith("https://opencode.ai/"))
+        self.assertEqual(request.get_header("Authorization"), "Bearer secret-key")
+        self.assertEqual(request.get_header("User-agent"), "policy-desk/1.0")
+        self.assertEqual(payload["model"], "deepseek-v4.1-flash")
+        self.assertEqual(payload["temperature"], 0.1)
+        self.assertGreater(payload["max_tokens"], 320)
+        self.assertEqual(
+            payload["response_format"]["json_schema"]["schema"], {"type": "object"}
+        )
+        for ollama_only in ("think", "keep_alive", "options", "num_ctx"):
+            self.assertNotIn(ollama_only, payload)
+        # The rest of the app reads replies in Ollama's format.
+        self.assertEqual(result["message"]["content"], '{"ok": true}')
+        self.assertEqual((result["prompt_eval_count"], result["eval_count"]), (30, 12))
+
+    def test_no_key_sends_nothing(self):
+        with (
+            patch("urllib.request.urlopen") as urlopen,
+            self.assertRaisesRegex(CloudUnavailable, "Settings"),
+        ):
+            OpenCodeClient("").chat("deepseek-v4.1-flash", [])
+        urlopen.assert_not_called()
+
+    def test_problems_are_explained_without_details(self):
+        def http(code):
+            return urllib.error.HTTPError("u", code, "", {}, io.BytesIO(b"internal"))
+
+        empty = b'{"choices": [{"message": {"content": ""}}]}'
+        for answer, expected in (
+            (http(401), "API key"),
+            (http(403), "subscription"),
+            (http(429), "limit"),
+            (http(500), "could not answer"),
+            (urllib.error.URLError("no route"), "internet"),
+            (TimeoutError("slow"), "internet"),
+            ([io.BytesIO(b"not json")], "could not read"),
+            ([io.BytesIO(b"{}")], "could not read"),
+            ([io.BytesIO(empty)], "empty reply"),
+        ):
+            with (
+                self.subTest(expected=expected),
+                self.assertRaises(CloudUnavailable) as ctx,
+            ):
+                self.chat(answer)
+            self.assertIn(expected, str(ctx.exception))
+            self.assertNotIn("internal", str(ctx.exception))
+            self.assertNotIn("secret-key", str(ctx.exception) + ctx.exception.detail)
 
 
 class TestPrompts(unittest.TestCase):
@@ -1563,6 +1672,30 @@ class TestService(unittest.TestCase):
             question, "s1"
         )
         self.assertEqual(detail["status"], "conflict")
+
+    def test_cloud_model_goes_to_the_cloud_and_local_stays_local(self):
+        found = {"status": "found", "passages": [self.p1]}
+        local = FakeClient(chat_response(sample_output()))
+        cloud = FakeClient(chat_response(sample_output()))
+        service = self.make_service(local, retrieval_sequence(found))
+        service.cloud_client = cloud
+        service.set_model("s1", "deepseek-v4.1-flash")
+        self.assertEqual(service.respond("Q?", "s1")["status"], "answer")
+        self.assertEqual((len(local.calls), len(cloud.calls)), (0, 1))
+        self.assertEqual(service.respond("Q?", "s2")["status"], "answer")
+        self.assertEqual((len(local.calls), len(cloud.calls)), (1, 1))
+
+    def test_refused_key_is_not_reported_as_no_policy(self):
+        service = self.make_service(
+            FakeClient(), retrieval_sequence({"status": "missing", "passages": []})
+        )
+        service.set_model("s1", "deepseek-v4.1-flash")
+        with self.assertRaises(CloudRefused):  # the example config has no key
+            service.respond("Q?", "s1")
+        # A short network problem still falls back to searching the question as typed.
+        service.cloud_client.api_key = "key"
+        with patch("urllib.request.urlopen", side_effect=TimeoutError):
+            self.assertEqual(service.respond("Q?", "s1")["status"], "insufficient")
 
     def test_conversation_skips_search_and_is_remembered(self):
         client = FakeClient(

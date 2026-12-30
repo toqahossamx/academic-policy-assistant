@@ -294,6 +294,7 @@ Top-level tabs:
    - **Indexing** — existing Member 1 `indexing_experiment_view()`.
    - **Retrieval** — Member 2 `retrieval_experiment_view()`.
    - **Generation** — Mazen Belal `generation_experiment_view()`.
+5. **Settings** — admin only: add or remove the OpenCode API key (`settings_view()`).
 
 ### Chat screen components (explicit `gr.Blocks`)
 

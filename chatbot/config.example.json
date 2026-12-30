@@ -25,9 +25,15 @@
     {
       "tag": "qwen3.5:2b",
       "label": "Qwen3.5 2B"
+    },
+    {
+      "tag": "deepseek-v4.1-flash",
+      "label": "DeepSeek V4.1 Flash (cloud)",
+      "provider": "opencode"
     }
   ],
   "default_model": "REPLACE_ME_MODEL",
+  "opencode_api_key": "",
   "ollama": {
     "host": "http://127.0.0.1:11434",
     "connect_timeout_s": 3,

@@ -41,7 +41,7 @@ class TestAppHelpers(unittest.TestCase):
         with tempfile.TemporaryDirectory() as folder:
             missing = Path(folder) / "missing.json"
             config = app.load_layout_config(missing)
-            self.assertEqual(len(config["models"]), 4)
+            self.assertEqual(len(config["models"]), 5)
 
     def test_auth_entries(self):
         config = example_config()
@@ -55,15 +55,19 @@ class TestAppHelpers(unittest.TestCase):
     def test_role_flags_and_admin_guard(self):
         config = example_config()
         self.assertEqual(
-            app.role_flags(config, request("student")), (True, False, False, False)
+            app.role_flags(config, request("student")),
+            (True, False, False, False, False),
         )
         self.assertEqual(
-            app.role_flags(config, request("admin")), (True, True, True, True)
+            app.role_flags(config, request("admin")), (True, True, True, True, True)
         )
         self.assertEqual(
-            app.role_flags(config, request("other")), (False, False, False, False)
+            app.role_flags(config, request("other")),
+            (False, False, False, False, False),
         )
-        self.assertEqual(app.role_flags(config, None), (False, False, False, False))
+        self.assertEqual(
+            app.role_flags(config, None), (False, False, False, False, False)
+        )
         student_badge = app.profile_badge(config, request("student"))
         self.assertIn("Student", student_badge)
         self.assertIn("student", student_badge)
@@ -118,6 +122,41 @@ class TestAppHelpers(unittest.TestCase):
                     result = block_fn.fn(*blanks, request=request("student"))
                     if inspect.isgenerator(result):
                         next(result)
+
+    def test_admin_adds_and_removes_the_cloud_key(self):
+        config = example_config()
+        config["default_model"] = "qwen3.5:2b"
+        service = MagicMock()
+        with tempfile.TemporaryDirectory() as folder:
+            path = Path(folder) / "config.json"
+            path.write_text(json.dumps(config), encoding="utf-8")
+            tools = {
+                getattr(block_fn.fn, "__name__", ""): block_fn.fn
+                for block_fn in app.build(config).fns.values()
+            }
+            admin = request("admin")
+            with (
+                patch.dict("os.environ", {"CHATBOT_CONFIG": str(path)}),
+                patch("chatbot.chat_view.get_service", return_value=service),
+            ):
+                for bad in ("", "  ", "two words", "key\nX-Other: 1", "kéy"):
+                    with self.subTest(bad=bad), self.assertRaises(gr.Error):
+                        tools["save_key"](bad, request=admin)
+                self.assertEqual(load_config(path)["opencode_api_key"], "")
+
+                shown = tools["save_key"](" secret-key ", request=admin)
+                self.assertEqual(load_config(path)["opencode_api_key"], "secret-key")
+                self.assertEqual(service.cloud_client.api_key, "secret-key")
+                self.assertNotIn("secret-key", str(shown))
+                # A page opened later offers the cloud model too.
+                self.assertIn(
+                    "deepseek-v4.1-flash", str(tools["role_update"](request("student")))
+                )
+
+                shown = tools["remove_key"](request=admin)
+                self.assertEqual(load_config(path)["opencode_api_key"], "")
+                self.assertEqual(service.cloud_client.api_key, "")
+                self.assertNotIn("deepseek", str(shown))
 
     def test_build_returns_blocks(self):
         with patch("chatbot.chat_view.get_service", return_value=MagicMock()):

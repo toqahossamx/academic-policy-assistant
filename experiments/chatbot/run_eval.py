@@ -16,7 +16,7 @@ import uuid
 from datetime import date
 from pathlib import Path
 
-from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, model_tags
+from chatbot.config import EXAMPLE_CONFIG_PATH, is_cloud, load_config, model_tags
 from chatbot.errors import ServiceUnavailable
 from chatbot.ollama import OllamaClient
 from chatbot.service import ChatbotService
@@ -110,9 +110,10 @@ def setups(preset, config):
 
     `parts` and `prompts` are compared with the first setup of `models`: the whole chatbot.
     """
-    best = model_tags(config)[0]
+    local = [tag for tag in model_tags(config) if not is_cloud(config, tag)]
+    best = local[0]
     return {
-        "models": [(tag, "few_shot", "on", "") for tag in model_tags(config)],
+        "models": [(tag, "few_shot", "on", "") for tag in local],
         "parts": [(best, "few_shot", "on", part) for part in PARTS],
         "prompts": [(best, "short", "on", "")],
         "memory": [(best, "few_shot", memory, "") for memory in ("on", "off")],
