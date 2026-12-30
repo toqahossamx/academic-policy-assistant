@@ -25,7 +25,7 @@ Sources were collected on 23 December 2026. Open the source before quoting its n
 - **Good answers were refused.** "How do I appeal a grade and who makes the final decision" got the right rule plus an honest "the policy doesn't say who decides", and the checker rejected the second sentence. We now judge such sentences by meaning, and use short labels instead of random IDs.
 - **"hello" got an exam rule.** The search step had to produce a policy topic, so the 2B model invented one. It can now say that a message is not a policy question.
 
-Correct replies before and after these fixes, over four models with one run each (`summary.csv`):
+Correct replies before and after these fixes, over four models with one run each on the first 20 questions (`summary.csv` in Git history, commit `55a7c57`). Newer results are in `docs/tdds/chatbot/phase-3-evaluation.md`:
 
 | | Before | After |
 |---|---|---|

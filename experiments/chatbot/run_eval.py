@@ -20,16 +20,20 @@ from chatbot.config import EXAMPLE_CONFIG_PATH, load_config, model_tags
 from chatbot.errors import ServiceUnavailable
 from chatbot.ollama import OllamaClient
 from chatbot.service import ChatbotService
+from chatbot.validation import label_to_id, parse_output
 from retrieval.api import retrieve as find_evidence
 
 HERE = Path(__file__).parent
 RESULTS = HERE / "results"
 SEEDS = (42, 43, 44)
+SWITCH_PAUSE_S = 30
 FIELDS = (
-    "label preset model prompt memory seed case step question expect outcome status "
+    "preset model prompt memory without seed case step question expect outcome status "
     "reason reply cited seconds tokens_in tokens_out model_gb commit date"
 ).split()
-GROUP = ("label", "preset", "model", "prompt", "memory")
+GROUP = ("preset", "model", "prompt", "memory", "without")
+PRESETS = ("models", "parts", "prompts", "memory")
+PARTS = ("formal version", "reranker", "answer checks")
 
 
 class CountingClient(OllamaClient):
@@ -39,14 +43,18 @@ class CountingClient(OllamaClient):
 
     def unload_others(self, keep):
         """Free the GPU, because a model that only partly fits runs slower."""
-        for model in self.ps().get("models", []):
-            if model["name"] != keep:
-                self._request(
-                    "POST",
-                    "/api/generate",
-                    {"model": model["name"], "keep_alive": 0},
-                    timeout=30,
-                )
+        others = [m for m in self.ps().get("models", []) if m["name"] != keep]
+        for model in others:
+            self._request(
+                "POST",
+                "/api/generate",
+                {"model": model["name"], "keep_alive": 0},
+                timeout=30,
+            )
+        if others:
+            # A graphics driver once crashed while models were swapped quickly.
+            print(f"  Pausing {SWITCH_PAUSE_S} seconds before loading {keep}")
+            time.sleep(SWITCH_PAUSE_S)
 
     def chat(self, *args, **kwargs):
         response = super().chat(*args, **kwargs)
@@ -66,6 +74,11 @@ def score(step, detail, versions):
     if detail is None:
         return "error"
     reply, status, expect = detail["answer"], detail["status"], step["expect"]
+    # No answer is a smaller problem than a wrong one, so it is counted apart.
+    if expect in ("answer", "conflict") and status == "insufficient":
+        return "false_refusal"
+    if expect in ("answer", "conflict", "refuse") and status in ("clarify", "chat"):
+        return "asked_back"
     if any(has_fact(reply, fact) for fact in step.get("must_not", [])):
         return "wrong"
     cited = {(s["title"], s["version"]) for s in detail["sources"]}
@@ -74,10 +87,6 @@ def score(step, detail, versions):
         return (title, versions.get(title)) in cited
 
     if expect == "answer":
-        if status == "insufficient":
-            return "false_refusal"
-        if status == "clarify":
-            return "asked_back"
         good = (
             status in ("answer", "partial")
             and all(has_fact(reply, fact) for fact in step["must"])
@@ -97,12 +106,49 @@ def score(step, detail, versions):
 
 
 def setups(preset, config):
+    """Return (model, prompt, memory, part switched off) for each setup.
+
+    `parts` and `prompts` are compared with the first setup of `models`: the whole chatbot.
+    """
     best = model_tags(config)[0]
     return {
-        "models": [(tag, "few_shot", "on") for tag in model_tags(config)],
-        "prompts": [(best, "few_shot", "on"), (best, "short", "on")],
-        "memory": [(best, "few_shot", "on"), (best, "few_shot", "off")],
+        "models": [(tag, "few_shot", "on", "") for tag in model_tags(config)],
+        "parts": [(best, "few_shot", "on", part) for part in PARTS],
+        "prompts": [(best, "short", "on", "")],
+        "memory": [(best, "few_shot", memory, "") for memory in ("on", "off")],
     }[preset]
+
+
+def switch_off(service, part):
+    """Switch off one part of this chatbot, to see what it adds."""
+    if part == "formal version":
+        understand = service._understand
+
+        def as_typed(model, question, *context):
+            is_policy, _ = understand(model, question, *context)
+            return is_policy, question if is_policy else ""
+
+        service._understand = as_typed
+    elif part == "answer checks":
+
+        def unchecked(model, content, passages):
+            """Accept any reply in the right format."""
+            data, errors = parse_output(content)
+            if errors:
+                return None, errors
+            ids = label_to_id(passages)
+            quotes = [
+                {
+                    **quote,
+                    "passage_id": ids.get(quote["passage_id"], quote["passage_id"]),
+                }
+                for quote in data["citations"]
+            ]
+            quotes = [q for q in quotes if q["passage_id"] in ids.values()]
+            cited = list(dict.fromkeys(quote["passage_id"] for quote in quotes))
+            return {**data, "citations": quotes, "citation_ids": cited}, []
+
+        service._validate = unchecked
 
 
 def fill(library, policies):
@@ -150,27 +196,18 @@ def play(steps, service, library, memory):
 
 def build_service(config, client, library, setup, seed):
     config = copy.deepcopy(config)
-    config["default_model"], prompt, _ = setup
+    config["default_model"], prompt, _, without = setup
+    # Ledia's search skips the reranker when there is no minimum score.
+    options = {"min_score": None} if without == "reranker" else {}
     config["generation"]["seed"] = seed
 
     def retrieve(query, budget):
-        return find_evidence(query, budget, search=library.search)
+        return find_evidence(query, budget, search=library.search, **options)
 
     service = ChatbotService(config, client=client, retrieve_fn=retrieve)
     service.eval_prompt = prompt
+    switch_off(service, without)
     return service
-
-
-def freeze_search(service, case_id, saved):
-    """Give every prompt the passages that the first one received."""
-    search = type(service)._search
-
-    def frozen(queries):
-        if case_id not in saved:
-            saved[case_id] = search(service, queries)
-        return saved[case_id]
-
-    service._search = frozen
 
 
 def git_commit():
@@ -200,7 +237,7 @@ def model_gb(client, tag):
     return round(model["size"] / 1e9, 1)
 
 
-def run(preset, repeats, label, client, config, write):
+def run(preset, repeats, client, config, write):
     # Imported here so scoring can be tested without loading the search model.
     from knowledge.api import Library
 
@@ -213,21 +250,22 @@ def run(preset, repeats, label, client, config, write):
     )
     installed = {model["name"] for model in client.tags().get("models", [])}
     base = {
-        "label": label,
         "preset": preset,
         "commit": git_commit(),
         "date": date.today(),
     }
-    saved = {}
     with tempfile.TemporaryDirectory(ignore_cleanup_errors=True) as folder:
         shared = Library(Path(folder) / "shared")
         fill(shared, data["policies"])
         for setup in setups(preset, config):
-            model, prompt, memory = setup
+            model, prompt, memory, without = setup
             if model not in installed:
                 print(f"Skipped {model}: not installed. Run: ollama pull {model}")
                 continue
-            print(f"\n{model}, {prompt} prompt, memory {memory}")
+            print(
+                f"\n{model}, {prompt} prompt, memory {memory}, "
+                f"without {without or 'nothing'}"
+            )
             client.unload_others(model)
             # A policy question loads the AI and ranking models, so that is not timed.
             build_service(config, client, shared, setup, SEEDS[0]).respond(
@@ -241,8 +279,6 @@ def run(preset, repeats, label, client, config, write):
                         library = Library(Path(folder) / uuid.uuid4().hex)
                         fill(library, data["policies"])
                     service = build_service(config, client, library, setup, seed)
-                    if preset == "prompts":
-                        freeze_search(service, case["id"], saved)
                     client.tokens_in = client.tokens_out = 0
                     for number, step, detail, seconds in play(
                         case["steps"], service, library, memory
@@ -258,6 +294,7 @@ def run(preset, repeats, label, client, config, write):
                                 "model": model,
                                 "prompt": prompt,
                                 "memory": memory,
+                                "without": without,
                                 "seed": seed,
                                 "case": case["id"],
                                 "step": number,
@@ -302,13 +339,17 @@ def summarize(rows):
         summary.append(
             {
                 **dict(zip(GROUP, key)),
+                "questions": len(group),
+                "correct": outcomes.count("correct"),
+                "refused": outcomes.count("false_refusal")
+                + outcomes.count("asked_back"),
+                "wrong": outcomes.count("wrong") + outcomes.count("missed_refusal"),
+                "errors": outcomes.count("error"),
                 "answers": _correct(group, "answer"),
                 "conflicts": _correct(group, "conflict"),
                 "refusals": _correct(group, "refuse"),
                 "chat": _correct(group, "chat"),
                 "ask_backs": _correct(group, "ask_back"),
-                "false_refusals": outcomes.count("false_refusal"),
-                "errors": outcomes.count("error"),
                 "median_s": round(statistics.median(seconds), 1),
                 "slowest_s": round(max(seconds), 1),
                 "avg_tokens_in": round(
@@ -341,20 +382,15 @@ def write_summary(folder=RESULTS):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument(
-        "--preset", required=True, choices=("models", "prompts", "memory")
-    )
+    parser.add_argument("--preset", required=True, choices=PRESETS)
     parser.add_argument("--repeats", type=int, choices=(1, 2, 3), default=3)
-    parser.add_argument(
-        "--label", default="", help="name for this run, such as 'before'"
-    )
     args = parser.parse_args()
 
     # The example config keeps results independent of personal settings.
     config = load_config(EXAMPLE_CONFIG_PATH)
     client = CountingClient.from_config(config)
     RESULTS.mkdir(exist_ok=True)
-    path = RESULTS / ("-".join(filter(None, (args.preset, args.label))) + ".csv")
+    path = RESULTS / f"{args.preset}.csv"
     try:
         with path.open("w", encoding="utf-8", newline="") as file:
             writer = csv.DictWriter(file, FIELDS)
@@ -364,7 +400,7 @@ def main():
                 writer.writerow(row)
                 file.flush()
 
-            run(args.preset, args.repeats, args.label, client, config, write)
+            run(args.preset, args.repeats, client, config, write)
     finally:
         write_summary()
     print(f"\nSaved {path} and {RESULTS / 'summary.csv'}")
